@@ -593,6 +593,24 @@ def geometry_straighten(inp, s, out_dir):
     return result
 
 
+def restore_dehaze(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import dehaze
+    rgb, alpha = _load_rgb(inp)
+    hidden = rgb[alpha == 0] if alpha is not None and alpha.min() == 0 else None
+    rgb = _spread(rgb, alpha).astype(np.float32)
+    found = dehaze.measure(rgb, None if alpha is None else alpha > 0)
+    haze = dehaze.clear(rgb, *found, float(s.get("strength", 0.8)), bool(s.get("brighten", True))) if found else 0.0
+    if hidden is not None:
+        rgb[alpha == 0] = hidden        # what does not show stays as it was
+    result = _save_png(rgb, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
+    # The share of the light in the photo that came from the air and not from the scene, in percent.
+    result["image"]["props"]["haze"] = round(100 * haze, 1)
+    if haze < dehaze.HARDLY:
+        result["image"]["props"]["warnings"] = ["Hardly any haze was found, so the photo is almost unchanged."]
+    return result
+
+
 def convert_paint_by_numbers(inp, s, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))    # python -I leaves the adapter's own folder out
@@ -625,6 +643,7 @@ HANDLERS = {
     "image.convert.screen-print": screen_print.separate,
     "image.filter.denoise": filter_denoise,
     "image.restore.deblur": restore_deblur,
+    "image.restore.dehaze": restore_dehaze,
     "image.filter.edge-detect": filter_edge_detect,
     "image.geometry.perspective": geometry_perspective,
     "image.geometry.straighten": geometry_straighten,
