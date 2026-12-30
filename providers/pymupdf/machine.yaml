@@ -1,7 +1,7 @@
 machine: pymupdf
 kind: provider
 implements: provider-protocol@1
-summary: Photos to PDF, cross-stitch patterns, scan cleanup and interleaving, PDF comparison, chapter splitting, print preflight, booklet printing, cutting double pages apart, permanent redaction, compression, attachment extraction, PDF-to-SVG export, and Illustrator layers to a layered PSD via PyMuPDF in an isolated process boundary.
+summary: Photos to PDF, cross-stitch patterns, scan cleanup and interleaving, PDF comparison, chapter splitting, print preflight, booklet and one-sheet mini-zine printing, cutting double pages apart, permanent redaction, compression, attachment extraction, PDF-to-SVG export, and Illustrator layers to a layered PSD via PyMuPDF in an isolated process boundary.
 
 upstream:
   repo: https://github.com/pymupdf/PyMuPDF
@@ -31,6 +31,7 @@ bindings:
   - document.pdf.preflight@1
   - document.pdf.booklet@1
   - document.pdf.impose@1
+  - document.pdf.mini-zine@1
   - document.pdf.interleave@1
   - document.pdf.split-spreads@1
   - document.pdf.bookmarks@1
