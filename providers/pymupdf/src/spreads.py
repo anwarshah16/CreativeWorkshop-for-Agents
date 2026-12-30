@@ -7,6 +7,7 @@ selected is divided between the two, so that a search or a copy on one page does
 """
 import os
 import re
+import shutil
 
 import fitz
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -23,8 +24,6 @@ LINE = 0.7          # ink is the fold itself when it fills this share of the hei
 THIN = 0.05         # ... between two empty stretches, and is no wider than this share of the width
 ASIDE = 0.01        # where only one page has anything on it, the cut stays this share of the width away from it
 LARGEST = 16_000_000    # dots in the drawing of one page; a poster is drawn with fewer dots per point
-CUTS = ("fold", "middle")
-ORDERS = ("left-first", "right-first")
 PLACES = {"XYZ": (0, 1), "FitR": (0, 3), "FitH": (None, 0), "FitBH": (None, 0), "FitV": (0, None), "FitBV": (0, None)}
 
 
@@ -51,7 +50,8 @@ def chosen(spec, total):
 
 def _is_scan(page):
     """Whether the page is a picture of a page: images cover nearly all of it."""
-    covered = sum((fitz.Rect(image["bbox"]) & page.rect).get_area() for image in page.get_image_info())
+    turn = _turn(page)                  # a picture is told as it lies in the file, and a scanner often stores a page turned
+    covered = sum(((fitz.Rect(image["bbox"]) * turn).normalize() & page.rect).get_area() for image in page.get_image_info())
     return covered >= MOST * page.rect.get_area()
 
 
@@ -190,7 +190,7 @@ def _show(page, part, hidden):
     return across[0], upright[0], across[1], upright[1]
 
 
-def _halve(doc, number, cut, order):
+def _halve(doc, number, cut, left_first):
     """Put the second half of a double page after it as a page of its own. Returns the object of each half and where
     the second one lies on the sheet."""
     page = doc[number]
@@ -203,7 +203,7 @@ def _halve(doc, number, cut, order):
     doc.xref_set_key(first, "Annots", "null")
     doc.fullcopy_page(number, number + 1 if number + 1 < len(doc) else -1)
     second = doc[number + 1].xref
-    later = order == "left-first"           # whether the second half is the right one
+    later = left_first                      # whether the second half is the right one
     # A letter on the cut shows on both pages, so it stays in both.
     halves = {False: (fitz.Rect(0, 0, cut, high), fitz.Rect(over[1] + 0.1, 0, wide, high)),
               True: (fitz.Rect(cut, 0, wide, high), fitz.Rect(0, 0, over[0] - 0.1, high))}
@@ -250,12 +250,19 @@ def _aim(doc, halves):
                 doc.update_object(xref, aimed)
 
 
+def _settings(s):
+    """Where to cut (None to look for the fold), whether the right half comes first, and whether a cover stays whole."""
+    percent = s.get("split_percent", 0)
+    if type(percent) not in (int, float) or not (percent == 0 or 1 <= percent <= 99):
+        raise ValueError("split_percent must be between 1 and 99, or 0 to look for the fold")
+    for name in ("right_to_left", "keep_cover"):
+        if type(s.get(name, False)) is not bool:
+            raise ValueError(f"{name} must be true or false")
+    return percent or None, s.get("right_to_left", False), s.get("keep_cover", False)
+
+
 def write(inp, s, out_dir):
-    cut, order = s.get("cut", "fold"), s.get("order", "left-first")
-    if cut not in CUTS:
-        raise ValueError(f"cut must be one of: {', '.join(CUTS)}")
-    if order not in ORDERS:
-        raise ValueError(f"order must be one of: {', '.join(ORDERS)}")
+    percent, right_first, cover = _settings(s)
     out = os.path.join(out_dir, "single-pages.pdf")
     with fitz.open(inp) as doc:
         if not doc.is_pdf:
@@ -267,21 +274,31 @@ def write(inp, s, out_dir):
             numbers = chosen(named, len(doc))
         else:
             numbers = [number for number in range(len(doc)) if doc[number].rect.width > doc[number].rect.height]
+        alone = cover and numbers == [0]
+        if cover:
+            numbers = [number for number in numbers if number]
         signed = doc.get_sigflags() == 3
-        folds = {number: _fold(doc[number]) for number in numbers if cut == "fold" and _is_scan(doc[number])}
+        folds = {number: _fold(doc[number]) for number in numbers if percent is None and _is_scan(doc[number])}
         unseen = [number + 1 for number in folds if folds[number] is None]
         halves = {}
         for number in reversed(numbers):
-            first, second, frame = _halve(doc, number, folds.get(number) or doc[number].rect.width / 2, order)
+            wide = doc[number].rect.width
+            cut = wide * percent / 100 if percent else folds.get(number) or wide / 2
+            first, second, frame = _halve(doc, number, cut, not right_first)
             halves[first] = (second, frame)
         if halves:
             _aim(doc, halves)
-        doc.save(out, garbage=1, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP, no_new_id=True)
+            doc.save(out, garbage=1, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP, no_new_id=True)
         pages = len(doc)
     warnings = []
     if not numbers:
-        warnings.append("Nothing was cut: no page is wider than it is tall. If the pages hold two pages each all the "
-                        "same, name them with pages, such as 1- for all of them.")
+        # Nothing changed, so the file goes back as it came: writing it again would undo a signature all the same.
+        shutil.copyfile(inp, out)
+        if alone:
+            warnings.append("Nothing was cut: the only page to cut is the cover, and keep_cover leaves it whole.")
+        else:
+            warnings.append("Nothing was cut: no page is wider than it is tall. If the pages hold two pages each all "
+                            "the same, name them with pages, such as 1- for all of them.")
     if unseen:
         many = len(unseen) > 1
         listed = ", ".join(map(str, unseen[:20])) + (" and others" if len(unseen) > 20 else "")

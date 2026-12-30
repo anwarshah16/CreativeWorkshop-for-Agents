@@ -1574,8 +1574,9 @@ class SplitSpreadsTests(AdapterTestCase):
         return page
 
     @staticmethod
-    def scan(doc, fold, left=True, right=True, mark=None, edges=False, inner=(60, 60), dust=False):
-        """A double page that is one picture: rows of words to both sides of a fold, which is rarely in the middle."""
+    def scan(doc, fold, left=True, right=True, mark=None, edges=False, inner=(60, 60), dust=False, turn=0):
+        """A double page that is one picture: rows of words to both sides of a fold, which is rarely in the middle.
+        A scanner often stores the picture on its side and tells the reader to turn the page: turn says by how much."""
         picture = Image.new("L", (1600, 1000), 236)
         draw = ImageDraw.Draw(picture)
         if mark == "shadow":
@@ -1602,9 +1603,10 @@ class SplitSpreadsTests(AdapterTestCase):
             draw.polygon([(0, 0), (1600, 0), (1600, 40), (0, 70)], fill=10)     # the glass of the scanner
             draw.polygon([(0, 1000), (1600, 1000), (1600, 930), (0, 960)], fill=10)
         data = io.BytesIO()
-        picture.save(data, "PNG")
-        page = doc.new_page(width=800, height=500)
+        picture.rotate(turn, expand=True).save(data, "PNG")     # turned one way here, and back by the reader
+        page = doc.new_page(width=500 if turn % 180 else 800, height=800 if turn % 180 else 500)
         page.insert_image(page.rect, stream=data.getvalue())
+        page.set_rotation(turn)
         return page
 
     def test_double_pages_become_single_pages_in_reading_order(self):
@@ -1680,7 +1682,7 @@ class SplitSpreadsTests(AdapterTestCase):
         self.assertEqual(after[0].get_links()[1]["to"], fitz.Point(40, 60))       # the same spot, on its new page
         self.assertTrue(after.is_form_pdf)
 
-        props, before, after = self.split(book(), order="right-first")
+        props, before, after = self.split(book(), right_to_left=True)
         self.assert_halves(before[0], after[1], after[0])
         self.assertEqual([page.get_text().split()[0] for page in after], ["right1", "left1", "right2", "left2"])
         self.assertEqual([entry[:3] for entry in after.get_toc()],
@@ -1747,8 +1749,79 @@ class SplitSpreadsTests(AdapterTestCase):
 
         doc = fitz.open()
         self.scan(doc, 860, mark="line")
-        props, before, after = self.split(doc, cut="middle")
+        props, before, after = self.split(doc, split_percent=50)
         self.assertEqual((after[0].rect.width, props["folds_found"], "warnings" in props), (400, 0, False))
+
+    def test_a_scan_stored_on_its_side_is_cut_at_its_fold(self):
+        for turn in (90, 180, 270):
+            doc = fitz.open()
+            self.scan(doc, 878, mark="line", inner=(30, 110), turn=turn)
+            self.scan(doc, 740, dust=True, turn=turn)
+            page = self.scan(doc, 860, mark="shadow", turn=turn)
+            doc.xref_set_key(page.xref, "UserUnit", "2")            # and a page that counts in its own unit
+            props, before, after = self.split(fitz.open("pdf", doc.tobytes()))
+            with self.subTest(turn=turn):
+                self.assertEqual([(page.rect.width, page.rect.height) for page in before], [(800, 500)] * 2 + [(1600, 1000)])
+                self.assertEqual((props["pages"], props["spreads"], props["folds_found"]), (6, 3, 3))
+                self.assertNotIn("warnings", props)
+                for number, fold in enumerate((439, 370, 860)):
+                    left, right = after[2 * number], after[2 * number + 1]
+                    self.assertAlmostEqual(left.rect.width, fold, delta=1.5 * (2 if number == 2 else 1))
+                    self.assertEqual(left.rect.width + right.rect.width, before[number].rect.width)
+                    self.assertEqual((left.rotation, right.rotation), (turn, turn))
+                    self.assertEqual(left.get_images()[0][0], right.get_images()[0][0])     # one picture, stored once
+                    # The left page shows the left of the double page as the reader turned it, to within a shade.
+                    seen = (0, 0, 2 * int(left.rect.width) - 2, 2 * int(left.rect.height))
+                    apart = ImageChops.difference(self.picture(left).crop(seen), self.picture(before[number]).crop(seen))
+                    self.assertLessEqual(max(most for _, most in apart.getextrema()), 2)
+
+    def test_the_place_to_cut_can_be_given_and_a_cover_kept(self):
+        def book():
+            doc = fitz.open()
+            self.sheet(doc, 0)              # a cover as wide as a double page
+            for number in (1, 2, 3):
+                self.sheet(doc, number)
+            return doc
+
+        props, before, after = self.split(book(), keep_cover=True)
+        self.assertEqual((props["pages"], props["spreads"]), (7, 3))            # a cover and three double pages
+        self.assertEqual(self.picture(after[0]).tobytes(), self.picture(before[0]).tobytes())
+        self.assertEqual([page.get_text().split()[0] for page in after],
+                         ["left0", "left1", "right1", "left2", "right2", "left3", "right3"])
+
+        props, before, after = self.split(book(), split_percent=40)
+        self.assertEqual([page.rect.width for page in after], [320, 480] * 4)
+        for number in range(4):
+            self.assert_halves(before[number], after[2 * number], after[2 * number + 1], cut=320)
+        props, before, after = self.split(book(), split_percent=62.5, right_to_left=True, keep_cover=True, pages="1-3")
+        self.assertEqual([page.rect.width for page in after], [800, 300, 500, 300, 500, 800])
+        self.assert_halves(before[1], after[2], after[1], cut=500)
+
+        doc = fitz.open()                   # where the place is given, a scan is not searched for its fold
+        self.scan(doc, 860, mark="line")
+        self.scan(doc, 800, mark="picture")
+        props, before, after = self.split(doc, split_percent=45)
+        self.assertEqual([page.rect.width for page in after], [360, 440] * 2)
+        self.assertEqual((props["folds_found"], "warnings" in props), (0, False))
+
+    def test_a_file_in_which_nothing_is_cut_comes_back_as_it_was(self):
+        doc = fitz.open()
+        doc.new_page(width=400, height=500).insert_text((40, 80), "upright", fontsize=16)
+        doc.xref_set_key(doc.pdf_catalog(), "AcroForm", "<</SigFlags 3/Fields[]>>")     # signed: every byte counts
+        props, before, after = self.split(fitz.open("pdf", doc.tobytes()))
+        with open(before.name, "rb") as old, open(after.name, "rb") as new:
+            self.assertEqual(new.read(), old.read())
+        self.assertEqual((props["pages"], props["spreads"]), (1, 0))
+        self.assertEqual(len(props["warnings"]), 1)                 # nothing was cut, so the signature holds
+        self.assertIn("Nothing was cut: no page is wider than it is tall", props["warnings"][0])
+
+        doc = fitz.open()
+        self.sheet(doc, 1)
+        props, before, after = self.split(doc, keep_cover=True, save={"deflate": True})
+        with open(before.name, "rb") as old, open(after.name, "rb") as new:
+            self.assertEqual(new.read(), old.read())
+        self.assertEqual(props["warnings"], ["Nothing was cut: the only page to cut is the cover, and keep_cover leaves "
+                                             "it whole."])
 
     def test_words_and_notes_across_the_fold_stay_whole(self):
         doc = fitz.open()
@@ -1791,8 +1864,11 @@ class SplitSpreadsTests(AdapterTestCase):
         source = os.path.join(self.tmp, "book.pdf")
         book().save(source)
         for settings, said in (({"pages": "9"}, "out of range"), ({"pages": "two"}, "cannot read the page selection"),
-                               ({"cut": "left"}, "cut must be one of: fold, middle"),
-                               ({"order": "backwards"}, "order must be one of: left-first, right-first")):
+                               ({"split_percent": 100}, "split_percent must be between 1 and 99, or 0"),
+                               ({"split_percent": 0.5}, "split_percent must be between 1 and 99, or 0"),
+                               ({"split_percent": "40"}, "split_percent must be"), ({"split_percent": True}, "split_percent"),
+                               ({"right_to_left": "yes"}, "right_to_left must be true or false"),
+                               ({"keep_cover": 1}, "keep_cover must be true or false")):
             with self.subTest(settings=settings):
                 self.assertIn(said, self.refused(source, **settings)["message"])
 

@@ -6,15 +6,13 @@ inputs:
 outputs:
   document: { type: Document, primary: true }
 settings:
-  cut:
-    type: string
-    enum: [fold, middle]
-    default: fold
-    description: "fold looks on a scan for the fold or the empty band between the two pages, which is rarely exactly in the middle; middle cuts every page exactly in half"
-  order:
-    type: string
-    enum: [left-first, right-first]
-    default: left-first
-    description: "which half comes first; right-first is for books read from right to left, such as Arabic, Hebrew and manga"
+  split_percent:
+    type: number
+    minimum: 0
+    maximum: 99
+    default: 0
+    description: "where to cut, as a percentage of the width from the left edge of the page as it is shown (1 to 99; 50 is the middle); 0 looks on a scan for the fold or the empty band between the two pages, which is rarely exactly in the middle, and cuts other pages in the middle"
+  right_to_left: { type: boolean, default: false, description: "put the right half first, for books read from right to left, such as Arabic, Hebrew and manga" }
+  keep_cover: { type: boolean, default: false, description: "leave the first page whole, also when it is wider than it is tall" }
   pages: { type: string, default: '', description: "pages to cut (e.g. 2-, 3-10, even); blank cuts every page that is wider than it is tall, so a cover that stands alone stays whole" }
 deterministic: true

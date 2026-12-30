@@ -2263,7 +2263,7 @@ def main():
             elif capability == "image.convert.cross-stitch":
                 fix = "use an ordinary picture such as a PNG or JPEG, and change the setting that the message names"
             elif capability == "document.pdf.split-spreads":
-                fix = "use a PDF that opens without a password, and write pages as in 1,3-5"
+                fix = "use a PDF that opens without a password, write pages as in 1,3-5, and split_percent as 1 to 99"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
