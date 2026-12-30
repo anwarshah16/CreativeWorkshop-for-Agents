@@ -22,6 +22,7 @@ import adapter  # noqa: E402
 import global_motion as motion  # noqa: E402
 sys.path.insert(0, HERE)
 from test_continuation import JoinContinuation  # noqa: E402,F401
+from test_page_scan import ScanFromPhoto  # noqa: E402,F401
 
 SIZE = (1000, 1000)
 

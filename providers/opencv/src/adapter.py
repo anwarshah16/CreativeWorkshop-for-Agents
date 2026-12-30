@@ -246,7 +246,30 @@ def brighten_faces(path, settings, out_dir):
                             "check the settings with: bin/cw describe image.adjust.brighten-faces") from exc
 
 
-HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
+def scan_from_photo(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import page_scan
+    import photos
+    import portrait
+    try:
+        return {"image": page_scan.scan(path, settings, out_dir)}
+    except photos.Unreadable as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the path and the file") from exc
+    except portrait.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "save the photo as an 8-bit or 16-bit PNG, JPEG or TIFF first") from exc
+    except page_scan.NoPage as exc:
+        raise ProviderError("input.invalid", str(exc),
+                            "give the corners of the page clockwise from the top left, such as "
+                            "0.1,0.1;0.9,0.12;0.88,0.9;0.08,0.87, or leave corners blank to find them") from exc
+    except ValueError as exc:
+        raise ProviderError("input.invalid", str(exc),
+                            "check the settings with: bin/cw describe document.scan.from-photo") from exc
+
+
+HANDLERS = {"document.scan.from-photo": ("image", scan_from_photo),
+            "image.adjust.brighten-faces": ("image", brighten_faces),
             "image.composite.merge-exposures": ("image", merge_exposures),
             "image.composite.panorama": ("image", stitch_panorama),
             "video.analyze.global-motion": ("video", global_motion_report),
