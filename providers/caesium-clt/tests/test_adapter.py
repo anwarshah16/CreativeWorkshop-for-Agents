@@ -197,16 +197,18 @@ class CaesiumTests(unittest.TestCase):
         src = os.path.join(self.tmp, "portrait.jpg")
         with open(src, "wb") as f:
             f.write(base64.b64decode(ROTATED_JPEG))
-        for cap in ("image.compress.lossy@1", "image.compress.optimize@1"):
+        for cap, settings in (("image.compress.lossy@1", {}), ("image.compress.optimize@1", {}),
+                              ("image.animated.optimize@1", {}), ("image.animated.optimize@1", {"lossless": True}),
+                              ("image.animated.optimize@1", {"max_size_kb": 100})):
             out = self.call({"method": "invoke", "params": {
-                "capability": cap, "inputs": {"image": {"path": src, "format": "jpeg"}},
+                "capability": cap, "settings": settings, "inputs": {"image": {"path": src, "format": "jpeg"}},
                 "output_dir": tempfile.mkdtemp(dir=self.tmp),
             }})[0]["result"]["outputs"]["image"]
             with open(out["path"], "rb") as f:
                 data = f.read()
             # Orientation entry (tag 0x0112, SHORT, count 1, value 6) in either byte order.
             self.assertTrue(b"\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06" in data
-                            or b"\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00" in data, cap)
+                            or b"\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00" in data, (cap, settings))
 
 
     def save(self, name, data):
