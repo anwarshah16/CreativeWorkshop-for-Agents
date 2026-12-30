@@ -1,0 +1,20 @@
+capability: document.pdf.split-spreads
+version: 1.0.0
+summary: Cut the double pages (two-page spreads) of a PDF into single pages in reading order, such as a book scanned two pages at a time or a printout with two pages on each sheet. Nothing is drawn again, and bookmarks, links and form fields go to the page they are on.
+inputs:
+  document: { type: Document, primary: true }
+outputs:
+  document: { type: Document, primary: true }
+settings:
+  cut:
+    type: string
+    enum: [fold, middle]
+    default: fold
+    description: "fold looks on a scan for the fold or the empty band between the two pages, which is rarely exactly in the middle; middle cuts every page exactly in half"
+  order:
+    type: string
+    enum: [left-first, right-first]
+    default: left-first
+    description: "which half comes first; right-first is for books read from right to left, such as Arabic, Hebrew and manga"
+  pages: { type: string, default: '', description: "pages to cut (e.g. 2-, 3-10, even); blank cuts every page that is wider than it is tall, so a cover that stands alone stays whole" }
+deterministic: true

@@ -2082,6 +2082,12 @@ def pdf_preflight(inp, s, out_dir):
                        "props": {"pages": len(pages), "pages_with_issues": len(flagged)}}}
 
 
+def pdf_split_spreads(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import spreads
+    return spreads.write(inp, s, out_dir)
+
+
 def image_to_cross_stitch(inp, s, out_dir):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
     import cross_stitch
@@ -2101,6 +2107,7 @@ HANDLERS = {
     "document.pdf.booklet": pdf_booklet,
     "document.pdf.impose": pdf_impose,
     "document.pdf.interleave": pdf_interleave,
+    "document.pdf.split-spreads": pdf_split_spreads,
     "document.pdf.bookmarks": pdf_bookmarks,
     "document.pdf.split-bookmarks": pdf_split_bookmarks,
     "document.scan.cleanup": scan_cleanup,
@@ -2165,6 +2172,8 @@ def main():
                 fix = "open the named picture in an image viewer, save it again as JPEG or PNG and retry"
             elif capability == "image.convert.cross-stitch":
                 fix = "use an ordinary picture such as a PNG or JPEG, and change the setting that the message names"
+            elif capability == "document.pdf.split-spreads":
+                fix = "use a PDF that opens without a password, and write pages as in 1,3-5"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
