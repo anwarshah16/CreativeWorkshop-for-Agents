@@ -517,7 +517,8 @@ def given(text, wide, high):
         raise NoPage(f"corners must be exactly 4 points: x1,y1;x2,y2;x3,y3;x4,y4. Got {len(numbers) / 2:g}")
     corners = np.array(numbers, np.float64).reshape(4, 2)
     if corners.max() <= 1.0:
-        corners = corners * [wide, high]
+        # A fraction of 1 marks the last pixel, not the first one beyond the photo.
+        corners = np.minimum(corners * [wide, high], [wide - 1, high - 1])
     if not cv2.isContourConvex(corners.astype(np.float32).reshape(-1, 1, 2)) or cv2.contourArea(corners.astype(np.float32)) < 16:
         raise NoPage("corners must go around the page: top left, top right, bottom right, bottom left")
     return corners
@@ -566,33 +567,34 @@ def _scan(picture, eight, icc, written, look, paper, warnings, out_dir):
                             "of another colour with all four corners showing, or give its corners.")
     if (corners < -1).any() or (corners[:, 0] > wide).any() or (corners[:, 1] > high).any():
         warnings.append("A corner of the page is outside the photo. That part is white in the scan.")
-    across = (np.linalg.norm(corners[1] - corners[0]) + np.linalg.norm(corners[2] - corners[3])) / 2
-    down = (np.linalg.norm(corners[3] - corners[0]) + np.linalg.norm(corners[2] - corners[1])) / 2
-    tall = shape_of(corners, wide, high) if found else down / max(across, 1e-9)
     named = "other"
-    if paper != "auto":
-        named, tall = paper, (SHAPES[paper] if tall >= 1 else 1 / SHAPES[paper])
-    elif found:
-        for name, shape in SHAPES.items():
-            for way in (shape, 1 / shape):
-                if abs(tall / way - 1) <= NEAR and name != "square":
-                    named, tall = name, way
-    # As many dots as the page has in the photo where it is largest, so nothing is lost and little is made up.
-    out_wide = max(np.linalg.norm(corners[1] - corners[0]), np.linalg.norm(corners[2] - corners[3]))
-    out_high = max(np.linalg.norm(corners[3] - corners[0]), np.linalg.norm(corners[2] - corners[1]))
-    if out_high / max(out_wide, 1e-9) < tall:
-        out_high = out_wide * tall
-    else:
-        out_wide = out_high / tall
-    shrink = min(1.0, LARGEST / max(out_wide, out_high))
-    out_wide, out_high = max(8, round(out_wide * shrink)), max(8, round(out_high * shrink))
-    target = np.array([[0, 0], [out_wide - 1, 0], [out_wide - 1, out_high - 1], [0, out_high - 1]], np.float32)
-    matrix = cv2.getPerspectiveTransform(corners.astype(np.float32), target)
-    # The scan is as large as the page is at its largest in the photo, so no part of it is made much smaller here.
-    page = cv2.warpPerspective(picture, matrix, (out_wide, out_high), flags=cv2.INTER_CUBIC,
-                               borderMode=cv2.BORDER_CONSTANT, borderValue=(top, top, top))
     if not found:
-        page, out_wide, out_high = picture, wide, high          # nothing to pull flat: every dot stays as it is
+        page, out_wide, out_high = picture, wide, high
+    else:
+        tall = shape_of(corners, wide, high)
+        if paper != "auto":
+            named, tall = paper, (SHAPES[paper] if tall >= 1 else 1 / SHAPES[paper])
+        else:
+            for name, shape in SHAPES.items():
+                for way in (shape, 1 / shape):
+                    if abs(tall / way - 1) <= NEAR and name != "square":
+                        named, tall = name, way
+        # As many dots as the page has in the photo where it is largest, so nothing is lost and little is made up.
+        # Manual corners name pixel centres. Automatically detected edges bound the page.
+        extra = 1 if written else 0
+        out_wide = extra + max(np.linalg.norm(corners[1] - corners[0]), np.linalg.norm(corners[2] - corners[3]))
+        out_high = extra + max(np.linalg.norm(corners[3] - corners[0]), np.linalg.norm(corners[2] - corners[1]))
+        if out_high / max(out_wide, 1e-9) < tall:
+            out_high = out_wide * tall
+        else:
+            out_wide = out_high / tall
+        shrink = min(1.0, LARGEST / max(out_wide, out_high))
+        out_wide, out_high = max(8, round(out_wide * shrink)), max(8, round(out_high * shrink))
+        target = np.array([[0, 0], [out_wide - 1, 0], [out_wide - 1, out_high - 1], [0, out_high - 1]], np.float32)
+        matrix = cv2.getPerspectiveTransform(corners.astype(np.float32), target)
+        # The scan is as large as the page is at its largest in the photo, so no part of it is made much smaller here.
+        page = cv2.warpPerspective(picture, matrix, (out_wide, out_high), flags=cv2.INTER_CUBIC,
+                                   borderMode=cv2.BORDER_CONSTANT, borderValue=(top, top, top))
     if look != "original":
         flat = page.astype(np.float32) / top
         flat = black_and_white(flat) if look == "black-and-white" else clean(flat)

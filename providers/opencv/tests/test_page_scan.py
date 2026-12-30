@@ -255,6 +255,18 @@ class ScanFromPhoto(unittest.TestCase):
         upside_down, _ = self.picture(self.photo, corners=turned)
         self.assertLess(float(np.abs(cv2.rotate(upside_down, cv2.ROTATE_180).astype(int) - in_dots).mean()), 1.0)
 
+    def test_full_frame_corners_keep_the_last_row_and_column(self):
+        photo = np.full((100, 100, 3), 51, np.uint8)
+        path = self.save("square.png", photo)
+        scan, _ = self.picture(path, corners="0,0;1,0;1,1;0,1", look="original")
+        np.testing.assert_array_equal(scan, photo)
+
+    def test_a_single_row_without_a_page_is_returned_whole(self):
+        strip = np.full((1, 80, 3), 70, np.uint8)
+        scan, props = self.picture(self.save("strip.png", strip), look="original")
+        self.assertFalse(props["page_found"])
+        np.testing.assert_array_equal(scan, strip)
+
     def test_corners_that_are_not_a_page_are_refused_with_advice(self):
         for text in ("10,10;200,10;200,300", "10,10;200,10;abc,300;10,300", "10,10;200,300;200,10;10,300",
                      "10,10;10,10;10,10;10,10", "nan,0;1,0;1,1;0,1"):
