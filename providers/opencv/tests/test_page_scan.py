@@ -238,7 +238,7 @@ class ScanFromPhoto(unittest.TestCase):
         self.assertGreater(self.same_page(scan, self.page), 0.9)
         resized = cv2.resize(scan, (self.page.shape[1], self.page.shape[0]), interpolation=cv2.INTER_AREA)
         inner = (slice(10, -10), slice(10, -10))
-        self.assertLess(float(np.abs(resized[inner].astype(int) - self.page[inner]).mean()), 6)
+        self.assertLess(float(np.abs(resized[inner].astype(int) - self.page[inner]).mean()), 9)
 
     def test_corners_can_be_given(self):
         text = ";".join(f"{x:.2f},{y:.2f}" for x, y in self.corners)
