@@ -251,39 +251,41 @@ def _aim(doc, halves):
 
 
 def _settings(s):
-    """Where to cut (None to look for the fold), whether the right half comes first, and whether a cover stays whole."""
-    percent = s.get("split_percent", 0)
-    if type(percent) not in (int, float) or not (percent == 0 or 1 <= percent <= 99):
-        raise ValueError("split_percent must be between 1 and 99, or 0 to look for the fold")
-    for name in ("right_to_left", "keep_cover"):
+    """Where to cut, whether to look for the fold first, whether the right half comes first, and whether a cover stays whole."""
+    percent = s.get("split_percent", 50)
+    if type(percent) not in (int, float) or not 1 <= percent <= 99:
+        raise ValueError("split_percent must be between 1 and 99")
+    for name in ("find_fold", "right_to_left", "keep_cover"):
         if type(s.get(name, False)) is not bool:
             raise ValueError(f"{name} must be true or false")
-    return percent or None, s.get("right_to_left", False), s.get("keep_cover", False)
+    return percent, s.get("find_fold", False), s.get("right_to_left", False), s.get("keep_cover", False)
 
 
 def write(inp, s, out_dir):
-    percent, right_first, cover = _settings(s)
-    out = os.path.join(out_dir, "single-pages.pdf")
+    percent, look, right_first, cover = _settings(s)
+    out = os.path.join(out_dir, "pages.pdf")
     with fitz.open(inp) as doc:
         if not doc.is_pdf:
             raise ValueError("this file is not a PDF")
         if doc.needs_pass:
             raise ValueError("this PDF is password-protected; run document.pdf.decrypt on it first")
-        named = str(s.get("pages", "") or "").strip()
-        if named:
-            numbers = chosen(named, len(doc))
-        else:
+        if doc.get_ocgs():
+            raise ValueError("this PDF has layers. Export a flat copy to preserve layer visibility")
+        named = str(s.get("pages", "") or "").strip().lower()
+        if named == "wide":
             numbers = [number for number in range(len(doc)) if doc[number].rect.width > doc[number].rect.height]
+        else:
+            numbers = chosen(named, len(doc)) if named else list(range(len(doc)))
         alone = cover and numbers == [0]
         if cover:
             numbers = [number for number in numbers if number]
         signed = doc.get_sigflags() == 3
-        folds = {number: _fold(doc[number]) for number in numbers if percent is None and _is_scan(doc[number])}
+        folds = {number: _fold(doc[number]) for number in numbers if look and _is_scan(doc[number])}
         unseen = [number + 1 for number in folds if folds[number] is None]
         halves = {}
         for number in reversed(numbers):
             wide = doc[number].rect.width
-            cut = wide * percent / 100 if percent else folds.get(number) or wide / 2
+            cut = folds.get(number) or wide * percent / 100
             first, second, frame = _halve(doc, number, cut, not right_first)
             halves[first] = (second, frame)
         if halves:
@@ -298,11 +300,12 @@ def write(inp, s, out_dir):
             warnings.append("Nothing was cut: the only page to cut is the cover, and keep_cover leaves it whole.")
         else:
             warnings.append("Nothing was cut: no page is wider than it is tall. If the pages hold two pages each all "
-                            "the same, name them with pages, such as 1- for all of them.")
+                            "the same, leave pages blank to cut every page.")
     if unseen:
         many = len(unseen) > 1
         listed = ", ".join(map(str, unseen[:20])) + (" and others" if len(unseen) > 20 else "")
-        warnings.append(f"No fold shows on page{'s' * many} {listed}: {'they were' if many else 'it was'} cut in the middle.")
+        where = "in the middle" if percent == 50 else f"at {percent:g}% of the width"
+        warnings.append(f"No fold shows on page{'s' * many} {listed}: {'they were' if many else 'it was'} cut {where}.")
     if signed and numbers:
         warnings.append("This PDF was signed. The signature no longer holds, because the pages have changed.")
     props = {"format": "pdf", "pages": pages, "spreads": len(numbers), "folds_found": len(folds) - len(unseen),
