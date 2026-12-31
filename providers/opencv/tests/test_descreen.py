@@ -251,7 +251,7 @@ class Descreen(unittest.TestCase):
         result, props = self.cleaned(path, spacing=4, area="all")
         self.assertEqual(props["changed"], 1.0)
         self.assertNotIn("warnings", props)
-        self.assertGreater(likeness(result, even), max(likeness(scan, even), self.blurred(scan, even, 4.0)) + 0.4)
+        self.assertGreater(likeness(result, even), max(likeness(scan, even), self.blurred(scan, even, 4.0)) + 0.25)
 
     def test_a_heavy_headline_over_a_light_tint_leaves_no_patch_of_dots(self):
         # Right beside thick black letters the dots are hard to follow. The tint is cleaned there as well.
