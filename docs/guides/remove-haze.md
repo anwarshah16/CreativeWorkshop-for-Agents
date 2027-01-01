@@ -27,4 +27,5 @@ percent. A clear photo has a few percent and comes back almost unchanged, with a
 - A large white or pale grey thing close to the camera, such as a white wall or snow, can be taken for haze and
   turn a little darker. Lower `strength` for such photos.
 - Transparency, the colour profile and the print size stay. The result is an 8-bit PNG.
+- Only what shows is measured. A cutout gives the same haze and the same pixels with or without clear room around it.
 - It also helps photos taken through a dusty window, and gives flat aerial and drone photos more depth.

@@ -1409,6 +1409,26 @@ class DehazeTests(AdapterTestCase):
         props, result = self.dehaze(nothing)
         self.assertEqual((props["haze"], result.shape), (0.0, (30, 40, 4)))
 
+    def test_a_clear_margin_around_a_cutout_changes_nothing(self):
+        """Only what shows is read, so room around a cutout is not taken for air."""
+        y, x = np.mgrid[0:320, 0:480]
+        oval = ((x - 240) / 236) ** 2 + ((y - 160) / 156) ** 2 < 1
+        whole, plain = self.dehaze(self.hazy, strength=1, brighten=False)
+        for name, shows in (("all", np.ones((320, 480), bool)), ("oval", oval)):
+            for brighten in (False, True):
+                with self.subTest(name=name, brighten=brighten):
+                    tight = np.dstack([self.hazy, shows])
+                    roomy = np.zeros((720, 880, 4))
+                    roomy[200:520, 200:680] = tight
+                    (near, small), (far, large) = (self.dehaze(sheet, strength=1, brighten=brighten) for sheet in (tight, roomy))
+                    self.assertEqual(near["haze"], far["haze"])
+                    self.assertTrue(np.array_equal(small, large[200:520, 200:680]))
+                    large[200:520, 200:680] = 0
+                    self.assertFalse(large.any())                                    # the margin is still empty
+                    self.assertAlmostEqual(near["haze"], whole["haze"], delta=3)
+                    if not brighten:
+                        self.assertLess(np.abs(small[:, :, :3] - plain)[shows].mean(), 0.02)
+
     def test_any_picture_and_the_same_file_every_time(self):
         for name, picture in (("dot.png", Image.new("RGB", (1, 1), (120, 130, 140))),
                               ("strip.png", Image.new("L", (300, 2), 128)),

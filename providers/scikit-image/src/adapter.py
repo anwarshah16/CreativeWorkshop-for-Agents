@@ -633,8 +633,17 @@ def restore_dehaze(inp, s, out_dir):
     rgb, alpha = _load_rgb(inp)
     hidden = rgb[alpha == 0] if alpha is not None and alpha.min() == 0 else None
     rgb = _spread(rgb, alpha).astype(np.float32)
-    found = dehaze.measure(rgb, None if alpha is None else alpha > 0)
-    haze = dehaze.clear(rgb, *found, float(s.get("strength", 0.8)), bool(s.get("brighten", True))) if found else 0.0
+    seen, part, haze = None, rgb, 0.0
+    if hidden is not None:
+        seen = alpha > 0
+        if seen.any():
+            # A clear margin is no part of the photo: only the rows and columns in which something shows are read.
+            rows, columns = np.flatnonzero(seen.any(axis=1)), np.flatnonzero(seen.any(axis=0))
+            box = np.s_[rows[0]:rows[-1] + 1, columns[0]:columns[-1] + 1]
+            seen, part = seen[box], rgb[box]
+    found = dehaze.measure(part, seen)
+    if found:
+        haze = dehaze.clear(part, *found, float(s.get("strength", 0.8)), bool(s.get("brighten", True)), seen)
     if hidden is not None:
         rgb[alpha == 0] = hidden        # what does not show stays as it was
     result = _save_png(rgb, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))

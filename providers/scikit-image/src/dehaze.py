@@ -16,6 +16,7 @@ ALIKE = 0.35        # places this close to the colour of the air are sky or fog 
 GIVEN_BACK = 0.7    # share of the brightness lost with the haze that the photo gets back
 STRIP = 256         # rows worked on at a time
 HARDLY = 0.05       # share of haze below which a photo is clear
+NONE = 1e-6         # share of a neighbourhood that shows, below which there is nothing there to go by
 LUMA = np.float32([0.2126, 0.7152, 0.0722])
 
 
@@ -33,8 +34,13 @@ def _smaller(rgb, step):
     return small
 
 
-def _mean(values, reach):
-    return ndimage.uniform_filter(values, 2 * reach + 1, mode="nearest")
+def _mean(values, reach, shown=None):
+    """The mean around each place, and where part of the picture is hidden the mean of what shows."""
+    if shown is None:
+        return ndimage.uniform_filter(values, 2 * reach + 1, mode="nearest")
+    share = ndimage.uniform_filter(shown.astype(np.float32), 2 * reach + 1, mode="nearest")
+    total = ndimage.uniform_filter(np.where(shown, values, 0).astype(np.float32), 2 * reach + 1, mode="nearest")
+    return total / np.maximum(share, NONE)
 
 
 def measure(rgb, seen=None):
@@ -60,17 +66,19 @@ def measure(rgb, seen=None):
         lowest = np.where(shown, lowest, 1.0)
     kept = 1 - ndimage.minimum_filter(lowest, patch, mode="nearest")
     # Patches are square and the world is not: follow the edges of the photo instead (guided filter).
+    # Only what shows is counted, so a clear margin or a hole does not pass for air.
     guide, reach = small @ LUMA, 4 * patch
-    mean, mean_kept = _mean(guide, reach), _mean(kept, reach)
-    slope = (_mean(guide * kept, reach) - mean * mean_kept) / (_mean(guide * guide, reach) - mean * mean + FAINT)
+    mean, mean_kept = _mean(guide, reach, shown), _mean(kept, reach, shown)
+    slope = (_mean(guide * kept, reach, shown) - mean * mean_kept) / (_mean(guide * guide, reach, shown) - mean * mean + FAINT)
     base = mean_kept - slope * mean
-    return air, _mean(slope, reach), _mean(base, reach)
+    return air, _mean(slope, reach, shown), _mean(base, reach, shown)
 
 
-def clear(rgb, air, slope, base, strength, brighten=True):
+def clear(rgb, air, slope, base, strength, brighten=True, seen=None):
     """Takes the air between the camera and each place out of the picture, in place, and returns the share of its
-    light that was haze."""
+    light that was haze. Where part of the picture is hidden, only what shows is counted."""
     height, width = rgb.shape[:2]
+    count = height * width if seen is None else int(seen.sum())
     slope = transform.resize(slope, (height, width), order=1, mode="edge", anti_aliasing=False).astype(np.float32)
     base = transform.resize(base, (height, width), order=1, mode="edge", anti_aliasing=False).astype(np.float32)
     haze = before = after = 0.0
@@ -78,18 +86,19 @@ def clear(rgb, air, slope, base, strength, brighten=True):
         part = rgb[top:top + STRIP]
         light = part @ LUMA
         kept = np.clip(slope[top:top + STRIP] * light + base[top:top + STRIP], 0, 1)
-        haze += float((1 - kept).sum(dtype=np.float64))
+        shown = None if seen is None else seen[top:top + STRIP]
+        haze += float((1 - kept).sum(dtype=np.float64, where=shown if shown is not None else True))
         kept = np.maximum(1 - strength * (1 - kept), THICK)
         # Sky and fog have the colour of the air. Taking all of it away would leave only noise and odd colours,
         # so the nearer a place is to that colour the more of it stays, without a step where that begins.
         apart = np.clip(np.abs(part - air).max(axis=2) / ALIKE, 0, 1)
         kept = 1 - apart * apart * (3 - 2 * apart) * (1 - kept)
-        before += float(light.sum(dtype=np.float64))
+        before += float(light.sum(dtype=np.float64, where=shown if shown is not None else True))
         np.clip((part - air) / kept[:, :, None] + air, 0, 1, out=part)
-        after += float((part @ LUMA).sum(dtype=np.float64))
+        after += float((part @ LUMA).sum(dtype=np.float64, where=shown if shown is not None else True))
     if brighten and 0 < after < before:
         # Haze is light, so a photo without it is darker. A curve gives most of it back and keeps black and white.
-        curve = np.log((after + GIVEN_BACK * (before - after)) / (height * width)) / np.log(after / (height * width))
+        curve = np.log((after + GIVEN_BACK * (before - after)) / count) / np.log(after / count)
         for top in range(0, height, STRIP):
             rgb[top:top + STRIP] **= curve
-    return haze / (height * width)
+    return haze / count
