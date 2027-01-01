@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -33,6 +34,26 @@ class AdapterTestCase(unittest.TestCase):
         out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=lines, capture_output=True,
                              text=True, encoding="utf-8", env=env).stdout
         return [json.loads(line) for line in out.splitlines()]
+
+
+class LockedPdfTests(AdapterTestCase):
+    def test_a_password_protected_pdf_is_not_called_invalid(self):
+        path = os.path.join(self.tmp, "locked.pdf")
+        with fitz.open() as doc:
+            doc.new_page()
+            doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="open", owner_pw="own")
+        for capability, settings in (("document.pdf.redact", {"terms": "a"}), ("document.pdf.compress", {})):
+            error = self.call({"method": "invoke", "params": {
+                "capability": capability + "@1", "settings": settings, "inputs": {"document": {"path": path}},
+                "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]["error"]["data"]
+            self.assertIn("document.pdf.decrypt", error["fix"], capability)
+
+    def test_a_missing_file_is_not_treated_as_a_locked_pdf_because_of_its_name(self):
+        path = os.path.join(self.tmp, "this PDF is password-protected.pdf")
+        error = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.compress@1", "settings": {}, "inputs": {"document": {"path": path}},
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]["error"]["data"]
+        self.assertNotIn("document.pdf.decrypt", error["fix"])
 
 
 class PyMuPdfTests(AdapterTestCase):
@@ -930,6 +951,21 @@ class PreflightTests(AdapterTestCase):
         self.assertEqual(out["props"]["pages"], len(report["pages"]))
         self.assertEqual(out["props"]["pages_with_issues"], len(report["pages_with_issues"]))
         return report
+
+    def test_compare_image_dpi_before_rounding_for_display(self):
+        path = os.path.join(self.tmp, "near-limit.pdf")
+        image = io.BytesIO()
+        Image.new("RGB", (300, 300), "blue").save(image, "PNG")
+        with fitz.open() as doc:
+            for width in (72.001, 72, 71.999):
+                page = doc.new_page()
+                page.insert_image(fitz.Rect(0, 0, width, 72), stream=image.getvalue(), keep_proportion=False)
+            doc.save(path)
+        pages = self.report(path, min_dpi=300)["pages"]
+        failures = [(p["page"], issue["dpi"]) for p in pages for issue in p["issues"]
+                    if issue["code"] == "low_image_dpi"]
+        self.assertEqual([number for number, _ in failures], [1])
+        self.assertLess(failures[0][1][0], 300)
 
     def test_print_proof_flags_only_the_wider_sheet_and_reports_each_reason(self):
         path = os.path.join(os.path.dirname(__file__), "fixtures", "preflight.pdf")
@@ -1869,12 +1905,7 @@ class ScanCleanupTests(AdapterTestCase):
 
 class SplitSpreadsTests(AdapterTestCase):
     def split(self, doc, save=None, **settings):
-        """Cut a document, returning what was reported, the document before and the one after.
-
-        Unless a test says otherwise, the fold is looked for and only the pages that are wider than tall are cut.
-        A test that names split_percent cuts there, without looking.
-        """
-        settings = {"find_fold": "split_percent" not in settings, "pages": "wide", **settings}
+        """Cut a document, returning what was reported, the document before and the one after."""
         folder = tempfile.mkdtemp(dir=self.tmp)
         source = os.path.join(folder, "before.pdf")
         doc.save(source, **(save or {}))
@@ -1932,34 +1963,14 @@ class SplitSpreadsTests(AdapterTestCase):
         return page
 
     @staticmethod
-    def scan(doc, fold, left=True, right=True, mark=None, edges=False, inner=(60, 60), dust=False, turn=0):
-        """A double page that is one picture: rows of words to both sides of a fold, which is rarely in the middle.
-        A scanner often stores the picture on its side and tells the reader to turn the page: turn says by how much."""
+    def scan(doc, turn=0):
+        """A double page that is one picture, as a scanner stores it: often on its side, telling the reader to turn it."""
         picture = Image.new("L", (1600, 1000), 236)
         draw = ImageDraw.Draw(picture)
-        if mark == "shadow":
-            for step in range(30):
-                draw.rectangle((fold - 30 + step, 0, fold + 30 - step, 1000), fill=236 - 2 * step)
-        for start, wanted in ((fold - inner[0] - 600, left), (fold + inner[1], right)):
-            for row in range(100, 900, 26) if wanted else ():
-                at = start
-                while at < start + 600:         # words of all lengths, set flush to both sides as in a book
-                    long = min(20 + (row * 7 + at * 13) % 70, start + 600 - at)
-                    draw.rectangle((at, row, at + long, row + 9), fill=50)
-                    at += long + 12
-        if mark == "line":
-            draw.line((fold - 8, 0, fold + 8, 1000), fill=20, width=4)        # it leans, as a book on the glass does
-        if mark == "gutter":                    # the pages curve down into the binding, which is dark and wide
-            draw.rectangle((fold - 14, 0, fold + 14, 1000), fill=70)
-        if mark == "strip":                     # a tall picture on the right page is not the fold
-            draw.rectangle((fold + inner[1] - 140, 60, fold + inner[1] - 40, 940), fill=90)
-        if mark == "picture":
-            draw.rectangle((fold - 500, 80, fold + 500, 920), fill=90)
-        for speck in range(8) if dust else ():  # all on one side of the fold
-            draw.rectangle((fold - 40 + 3 * speck, 90 + 110 * speck, fold - 39 + 3 * speck, 91 + 110 * speck), fill=60)
-        if edges:
-            draw.polygon([(0, 0), (1600, 0), (1600, 40), (0, 70)], fill=10)     # the glass of the scanner
-            draw.polygon([(0, 1000), (1600, 1000), (1600, 930), (0, 960)], fill=10)
+        for start in (140, 860):
+            for row in range(100, 900, 26):
+                draw.rectangle((start, row, start + 600 - (row * 7) % 90, row + 9), fill=50)
+        draw.rectangle((300, 40, 1300, 70), fill=120)       # a band over both pages, so each half shows where it was cut
         data = io.BytesIO()
         picture.rotate(turn, expand=True).save(data, "PNG")     # turned one way here, and back by the reader
         page = doc.new_page(width=500 if turn % 180 else 800, height=800 if turn % 180 else 500)
@@ -1973,9 +1984,9 @@ class SplitSpreadsTests(AdapterTestCase):
         self.sheet(doc, 1)
         self.sheet(doc, 2)
         doc.set_metadata({"title": "Two to a sheet"})
-        props, before, after = self.split(doc)
+        props, before, after = self.split(doc, keep_cover=True)
 
-        self.assertEqual((props["pages"], props["spreads"], props["folds_found"]), (5, 2, 0))
+        self.assertEqual(props["pages"], 5)
         self.assertNotIn("warnings", props)
         self.assertEqual(self.picture(after[0]).tobytes(), self.picture(before[0]).tobytes())     # a cover stays whole
         self.assert_halves(before[1], after[1], after[2])
@@ -2006,7 +2017,7 @@ class SplitSpreadsTests(AdapterTestCase):
             page.add_widget(field)
             # Many programs write down the page of a field.
             doc.xref_set_key(next(page.widgets()).xref, "P", f"{page.xref} 0 R")
-            doc.set_toc([[1, "One", 1, {"kind": fitz.LINK_GOTO, "to": fitz.Point(40, 60)}],
+            doc.set_toc([[1, "One", 1, {"kind": fitz.LINK_GOTO, "to": fitz.Point(40, 200)}],
                          [2, "One, right", 1, {"kind": fitz.LINK_GOTO, "to": fitz.Point(440, 60)}],
                          [2, "One, at the fold", 1, {"kind": fitz.LINK_GOTO, "to": fitz.Point(400, 60)}],
                          [1, "Two", 2], [2, "Two, right", 2, {"kind": fitz.LINK_GOTO, "to": fitz.Point(440, 300)}]])
@@ -2043,9 +2054,12 @@ class SplitSpreadsTests(AdapterTestCase):
         props, before, after = self.split(book(), right_to_left=True)
         self.assert_halves(before[0], after[1], after[0])
         self.assertEqual([page.get_text().split()[0] for page in after], ["right1", "left1", "right2", "left2"])
+        # A bookmark made for a page points into the top left inch of the sheet, and means the sheet: "Two" leads to
+        # its first page in reading order, which is the right one here. A spot further in leads to the page it is on.
         self.assertEqual([entry[:3] for entry in after.get_toc()],
-                         [[1, "One", 2], [2, "One, right", 1], [2, "One, at the fold", 1], [1, "Two", 4],
+                         [[1, "One", 2], [2, "One, right", 1], [2, "One, at the fold", 1], [1, "Two", 3],
                           [2, "Two, right", 3]])
+        self.assertEqual(after.get_toc(simple=False)[3][3]["to"], fitz.Point(0, 0))    # the corner of that page
         self.assertEqual(found(after[0])[1:], (["Highlight"], [("name", "Ada", (40, 450, 240, 470))]))
         self.assertEqual([link.get("uri") or link["page"] for link in after[1].get_links()], ["https://example.org/left", 2])
 
@@ -2066,7 +2080,7 @@ class SplitSpreadsTests(AdapterTestCase):
             doc.xref_set_key(page.xref, "TrimBox", "[80 210 820 650]" if flat else "[80 210 520 950]")
             doc.xref_set_key(page.xref, "UserUnit", "2")
             doc.xref_set_key(page.xref, "Rotate", str(turn))
-            props, before, after = self.split(fitz.open("pdf", doc.tobytes()), pages="1")
+            props, before, after = self.split(fitz.open("pdf", doc.tobytes()))
             with self.subTest(turn=turn):
                 self.assertEqual((before[0].rect.width, before[0].rect.height), (1520, 920))
                 self.assert_halves(before[0], after[0], after[1])
@@ -2083,55 +2097,22 @@ class SplitSpreadsTests(AdapterTestCase):
                     for link in page.get_links():
                         self.assertTrue(link["from"] in page.rect, link["from"])
 
-    def test_the_fold_of_a_scan_is_found(self):
-        doc = fitz.open()
-        self.scan(doc, 800, mark="shadow")
-        self.scan(doc, 860, mark="line", inner=(30, 110))       # the book lay left of the middle of the glass
-        self.scan(doc, 740, dust=True)                          # nothing marks the fold but the gap between the pages
-        self.scan(doc, 850, mark="line", edges=True)
-        self.scan(doc, 760, mark="gutter", inner=(30, 110))
-        self.scan(doc, 800, mark="strip", inner=(60, 240))      # the gap ends at the picture: 740 to 900 dots
-        self.scan(doc, 830, left=False)                         # an empty left page: the gap has no left end
-        self.scan(doc, 800, mark="picture")                     # a picture over both pages: no gap at all
-        props, before, after = self.split(doc)
-        cuts = [after[2 * number].rect.width for number in range(8)]
-        for cut, fold in zip(cuts[:6], (400, 430, 370, 425, 380, 410)):
-            self.assertAlmostEqual(cut, fold, delta=1.5)
-        self.assertEqual(cuts[6:], [400, 400])
-        self.assertEqual((props["pages"], props["spreads"], props["folds_found"]), (16, 8, 6))
-        self.assertEqual(props["warnings"], ["No fold shows on pages 7, 8: they were cut in the middle."])
-        for number in range(8):             # the two halves are the whole picture, and it is stored once
-            self.assertEqual(after[2 * number].rect.width + after[2 * number + 1].rect.width, 800)
-            self.assertEqual(after[2 * number].get_images()[0][0], after[2 * number + 1].get_images()[0][0])
-        self.assertLess(props["bytes"], 1.1 * os.path.getsize(before.name))
-
-        doc = fitz.open()
-        self.scan(doc, 860, mark="line")
-        props, before, after = self.split(doc, split_percent=50)
-        self.assertEqual((after[0].rect.width, props["folds_found"], "warnings" in props), (400, 0, False))
-
-    def test_a_scan_stored_on_its_side_is_cut_at_its_fold(self):
-        for turn in (90, 180, 270):
+    def test_a_scan_is_cut_as_it_is_shown_and_its_picture_is_stored_once(self):
+        for turn in (0, 90, 180, 270):
             doc = fitz.open()
-            self.scan(doc, 878, mark="line", inner=(30, 110), turn=turn)
-            self.scan(doc, 740, dust=True, turn=turn)
-            page = self.scan(doc, 860, mark="shadow", turn=turn)
+            self.scan(doc, turn)
+            page = self.scan(doc, turn)
             doc.xref_set_key(page.xref, "UserUnit", "2")            # and a page that counts in its own unit
-            props, before, after = self.split(fitz.open("pdf", doc.tobytes()))
+            props, before, after = self.split(fitz.open("pdf", doc.tobytes()), split_percent=45)
             with self.subTest(turn=turn):
-                self.assertEqual([(page.rect.width, page.rect.height) for page in before], [(800, 500)] * 2 + [(1600, 1000)])
-                self.assertEqual((props["pages"], props["spreads"], props["folds_found"]), (6, 3, 3))
-                self.assertNotIn("warnings", props)
-                for number, fold in enumerate((439, 370, 860)):
+                self.assertEqual([(page.rect.width, page.rect.height) for page in before], [(800, 500), (1600, 1000)])
+                self.assertEqual([page.rect.width for page in after], [360, 440, 720, 880])
+                self.assertEqual([page.rotation for page in after], [turn] * 4)
+                for number in (0, 1):
                     left, right = after[2 * number], after[2 * number + 1]
-                    self.assertAlmostEqual(left.rect.width, fold, delta=1.5 * (2 if number == 2 else 1))
-                    self.assertEqual(left.rect.width + right.rect.width, before[number].rect.width)
-                    self.assertEqual((left.rotation, right.rotation), (turn, turn))
-                    self.assertEqual(left.get_images()[0][0], right.get_images()[0][0])     # one picture, stored once
-                    # The left page shows the left of the double page as the reader turned it, to within a shade.
-                    seen = (0, 0, 2 * int(left.rect.width) - 2, 2 * int(left.rect.height))
-                    apart = ImageChops.difference(self.picture(left).crop(seen), self.picture(before[number]).crop(seen))
-                    self.assertLessEqual(max(most for _, most in apart.getextrema()), 2)
+                    self.assertEqual(left.get_images()[0][0], right.get_images()[0][0])
+                    self.assert_halves(before[number], left, right, cut=left.rect.width)
+                self.assertLess(props["bytes"], 1.1 * os.path.getsize(before.name))
 
     def test_the_place_to_cut_can_be_given_and_a_cover_kept(self):
         def book():
@@ -2142,7 +2123,7 @@ class SplitSpreadsTests(AdapterTestCase):
             return doc
 
         props, before, after = self.split(book(), keep_cover=True)
-        self.assertEqual((props["pages"], props["spreads"]), (7, 3))            # a cover and three double pages
+        self.assertEqual(props["pages"], 7)                                     # a cover and three double pages
         self.assertEqual(self.picture(after[0]).tobytes(), self.picture(before[0]).tobytes())
         self.assertEqual([page.get_text().split()[0] for page in after],
                          ["left0", "left1", "right1", "left2", "right2", "left3", "right3"])
@@ -2151,35 +2132,19 @@ class SplitSpreadsTests(AdapterTestCase):
         self.assertEqual([page.rect.width for page in after], [320, 480] * 4)
         for number in range(4):
             self.assert_halves(before[number], after[2 * number], after[2 * number + 1], cut=320)
-        props, before, after = self.split(book(), split_percent=62.5, right_to_left=True, keep_cover=True, pages="1-3")
-        self.assertEqual([page.rect.width for page in after], [800, 300, 500, 300, 500, 800])
+        props, before, after = self.split(book(), split_percent=62.5, right_to_left=True, keep_cover=True)
+        self.assertEqual([page.rect.width for page in after], [800, 300, 500, 300, 500, 300, 500])
         self.assert_halves(before[1], after[2], after[1], cut=500)
-
-        doc = fitz.open()                   # where the place is given, a scan is not searched for its fold
-        self.scan(doc, 860, mark="line")
-        self.scan(doc, 800, mark="picture")
-        props, before, after = self.split(doc, split_percent=45)
-        self.assertEqual([page.rect.width for page in after], [360, 440] * 2)
-        self.assertEqual((props["folds_found"], "warnings" in props), (0, False))
 
     def test_a_file_in_which_nothing_is_cut_comes_back_as_it_was(self):
         doc = fitz.open()
-        doc.new_page(width=400, height=500).insert_text((40, 80), "upright", fontsize=16)
-        doc.xref_set_key(doc.pdf_catalog(), "AcroForm", "<</SigFlags 3/Fields[]>>")     # signed: every byte counts
-        props, before, after = self.split(fitz.open("pdf", doc.tobytes()))
-        with open(before.name, "rb") as old, open(after.name, "rb") as new:
-            self.assertEqual(new.read(), old.read())
-        self.assertEqual((props["pages"], props["spreads"]), (1, 0))
-        self.assertEqual(len(props["warnings"]), 1)                 # nothing was cut, so the signature holds
-        self.assertIn("Nothing was cut: no page is wider than it is tall", props["warnings"][0])
-
-        doc = fitz.open()
         self.sheet(doc, 1)
-        props, before, after = self.split(doc, keep_cover=True, save={"deflate": True})
+        doc.xref_set_key(doc.pdf_catalog(), "AcroForm", "<</SigFlags 3/Fields[]>>")     # signed: every byte counts
+        props, before, after = self.split(fitz.open("pdf", doc.tobytes()), keep_cover=True, save={"deflate": True})
         with open(before.name, "rb") as old, open(after.name, "rb") as new:
             self.assertEqual(new.read(), old.read())
-        self.assertEqual(props["warnings"], ["Nothing was cut: the only page to cut is the cover, and keep_cover leaves "
-                                             "it whole."])
+        # Nothing was cut, so the signature holds and only that is said.
+        self.assertEqual(props["warnings"], ["Nothing was cut: the only page is the cover, and keep_cover leaves it whole."])
 
     def test_words_and_notes_across_the_fold_stay_whole(self):
         doc = fitz.open()
@@ -2195,37 +2160,23 @@ class SplitSpreadsTests(AdapterTestCase):
         self.assertEqual(left, ["A", "headin", "left1", "words"])
         self.assertEqual(right, ["across", "fold", "ng", "right1", "the", "words"])
 
-    def test_the_pages_to_cut_can_be_named(self):
+    def test_page_numbers_go_on_and_settings_that_make_no_sense_are_refused(self):
         def book():
             doc = fitz.open()
             for number in (1, 2, 3):
                 self.sheet(doc, number)
-            self.sheet(doc, 4, width=400, height=500)       # taller than wide, and still two narrow pages
             doc.set_page_labels([{"startpage": 0, "prefix": "", "style": "r", "firstpagenum": 1},
                                  {"startpage": 2, "prefix": "A-", "style": "D", "firstpagenum": 5}])
             return doc
 
         props, before, after = self.split(book())
-        self.assertEqual((props["pages"], props["spreads"]), (7, 3))
-        self.assertEqual([page.get_label() for page in after], ["i", "ii", "iii", "iv", "A-5", "A-6", "A-7"])
-        props, before, after = self.split(book(), pages="2, 4")
-        self.assertEqual([page.rect.width for page in after], [800, 400, 400, 800, 200, 200])
-        self.assertEqual([page.get_label() for page in after], ["i", "ii", "iii", "A-5", "A-6", "A-7"])
-        self.assertEqual(self.picture(after[3]).tobytes(), self.picture(before[2]).tobytes())
-
-        doc = fitz.open()
-        doc.new_page(width=400, height=500).insert_text((40, 80), "upright", fontsize=16)
-        props, before, after = self.split(doc)
-        self.assertEqual((props["pages"], props["spreads"], after[0].rect), (1, 0, before[0].rect))
-        self.assertIn("no page is wider than it is tall", props["warnings"][0])
+        self.assertEqual([page.get_label() for page in after], ["i", "ii", "iii", "iv", "A-5", "A-6"])
 
         source = os.path.join(self.tmp, "book.pdf")
         book().save(source)
-        for settings, said in (({"pages": "9"}, "out of range"), ({"pages": "two"}, "cannot read the page selection"),
-                               ({"split_percent": 100}, "split_percent must be between 1 and 99"),
+        for settings, said in (({"split_percent": 100}, "split_percent must be between 1 and 99"),
                                ({"split_percent": 0.5}, "split_percent must be between 1 and 99"),
                                ({"split_percent": 0}, "split_percent must be between 1 and 99"),
-                               ({"find_fold": "yes"}, "find_fold must be true or false"),
                                ({"split_percent": "40"}, "split_percent must be"), ({"split_percent": True}, "split_percent"),
                                ({"right_to_left": "yes"}, "right_to_left must be true or false"),
                                ({"keep_cover": 1}, "keep_cover must be true or false")):
@@ -2248,19 +2199,19 @@ class SplitSpreadsTests(AdapterTestCase):
         doc = fitz.open()
         self.sheet(doc, 1)
         doc.save(source, encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="reader")
-        self.assertIn("password-protected", self.refused(source)["message"])
+        refusal = self.refused(source)
+        self.assertIn("password-protected", refusal["message"])
+        self.assertIn("document.pdf.decrypt", refusal["fix"])
         picture = os.path.join(self.tmp, "picture.png")
         Image.new("RGB", (80, 50), "white").save(picture)
-        refusal = self.refused(picture)
-        self.assertIn("not a PDF", refusal["message"])
-        self.assertIn("pages as in 1,3-5", refusal["fix"])
+        self.assertIn("supply a scanned PDF", self.refused(picture)["message"])
 
     def test_the_same_file_comes_out_twice(self):
         folder = tempfile.mkdtemp(dir=self.tmp)
         source = os.path.join(folder, "book.pdf")
         doc = fitz.open()
         self.sheet(doc, 1)
-        self.scan(doc, 860, mark="line")
+        self.scan(doc, 90)
         doc.save(source, no_new_id=True)        # a file that has no identifier of its own must not be given the time
         made = []
         for run in ("one", "two"):
@@ -2271,7 +2222,88 @@ class SplitSpreadsTests(AdapterTestCase):
             with open(out["path"], "rb") as file:
                 made.append(file.read())
         self.assertEqual(made[0], made[1])
+
+
 class SpreadTests(AdapterTestCase):
+    def test_bookmarks_title_attachments_and_xml_metadata_are_kept(self):
+        path = os.path.join(self.tmp, "annual.pdf")
+        with fitz.open() as book:
+            for _ in range(3):
+                book.new_page(width=800, height=600).insert_text((50, 50), "spread")
+            book.set_toc([[1, "One", 1], [2, "Three", 3]])
+            book.set_metadata({"title": "My Book"})
+            book.set_xml_metadata('<x:xmpmeta xmlns:x="adobe:ns:meta/">kept-marker</x:xmpmeta>')
+            book.embfile_add("notes", b"hi", filename="fallback.txt", ufilename="R\u00e9sum\u00e9.txt",
+                             desc="my notes")
+            book.save(path)
+
+        def split():
+            reply = self.call({"method": "invoke", "params": {
+                "capability": "document.pdf.split-spreads@1", "settings": {},
+                "inputs": {"document": {"path": path}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+            return reply["result"]["outputs"]["document"]["path"]
+
+        first = split()
+        time.sleep(1.1)             # dates made anew would differ
+        with open(first, "rb") as one, open(split(), "rb") as two:
+            self.assertEqual(one.read(), two.read())
+        with fitz.open(path) as source, fitz.open(first) as result:
+            self.assertEqual(result.get_toc(), [[1, "One", 1], [2, "Three", 5]])
+            self.assertEqual(result.metadata["title"], "My Book")
+            self.assertEqual(result.get_xml_metadata(), source.get_xml_metadata())
+            self.assertEqual(result.embfile_names(), source.embfile_names())
+            kept, given = result.embfile_info("notes"), source.embfile_info("notes")
+            del kept["length"], given["length"]         # the stored bytes may be compressed on saving
+            self.assertEqual(kept, given)
+            self.assertEqual(result.embfile_get("notes"), b"hi")
+
+    def test_split_preserves_web_bookmarks_but_not_conformance_claims(self):
+        path = os.path.join(self.tmp, "book.pdf")
+        url = "https://example.org/index"
+        with fitz.open() as book:
+            for _ in range(3):
+                book.new_page(width=800, height=400)
+            book.set_toc([[1, "Third", 3], [1, "Index", -1, {"kind": fitz.LINK_URI, "uri": url}]])
+            book.set_xml_metadata(
+                '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                '<rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" '
+                'xmlns:dc="http://purl.org/dc/elements/1.1/" a:part="3" a:conformance="B">'
+                '<u:part>1</u:part><dc:title>My book</dc:title></rdf:Description></rdf:RDF></x:xmpmeta>')
+            book.save(path)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.split-spreads@1", "settings": {"keep_cover": True, "right_to_left": True},
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as result:
+            xml = result.get_xml_metadata()
+            self.assertIn("<dc:title>My book</dc:title>", xml)
+            self.assertNotIn("a:part", xml)
+            self.assertNotIn("a:conformance", xml)
+            self.assertNotIn("u:part", xml)
+            first, site = result.get_toc(simple=False)
+            self.assertEqual(first[:3], [1, "Third", 4])
+            self.assertEqual(site[3].get("uri"), url)
+
+    def test_split_removes_print_claims_but_keeps_custom_press_metadata(self):
+        path = os.path.join(self.tmp, "print.pdf")
+        with fitz.open() as book:
+            sheet = book.new_page(width=800, height=400)
+            book.xref_set_key(sheet.xref, "TrimBox", "[5 5 795 395]")
+            book.xref_set_key(book.pdf_catalog(), "OutputIntents", "[<< /S /GTS_PDFX /OutputConditionIdentifier (FOGRA39) >>]")
+            book.set_xml_metadata(
+                '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                '<rdf:Description xmlns:p="http://www.npes.org/pdfx/ns/id/" xmlns:custom="http://ns.adobe.com/pdfx/1.3/" '
+                'p:GTS_PDFXVersion="PDF/X-4" custom:Press="Station 2">'
+                '<custom:GTS_PDFXConformance>PDF/X-4</custom:GTS_PDFXConformance>'
+                '</rdf:Description></rdf:RDF></x:xmpmeta>')
+            book.save(path)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.split-spreads@1", "settings": {},
+            "inputs": {"document": {"path": path}}, "output_dir": self.tmp}})[0]
+        with fitz.open(reply["result"]["outputs"]["document"]["path"]) as result:
+            xml = result.get_xml_metadata()
+            self.assertIn('custom:Press="Station 2"', xml)
+            self.assertNotIn("GTS_PDFX", xml)
+
     def split(self, rotation=0, **settings):
         path = os.path.join(self.tmp, "book.pdf")
         with fitz.open() as book:
@@ -3324,6 +3356,8 @@ class ImagesToPdfTests(AdapterTestCase):
     def test_transparency_is_white_and_deep_or_print_colours_are_right(self):
         cases = {"clear.png": (Image.new("RGBA", (50, 50), (200, 0, 0, 0)), (255, 255, 255)),
                  "deep.png": (Image.new("I;16", (50, 50), 128 * 257), (128, 128, 128)),
+                 "whole.tiff": (Image.new("I", (50, 50), 128 * 257), (128, 128, 128)),
+                 "decimal.tiff": (Image.new("F", (50, 50), 0.5), (128, 128, 128)),
                  "print.tiff": (Image.new("CMYK", (50, 50), (0, 255, 255, 0)), (255, 0, 0)),
                  "print.jpg": (Image.new("CMYK", (50, 50), (0, 255, 255, 0)), (255, 0, 0)),
                  "indexed.gif": (Image.new("RGB", (50, 50), (0, 0, 255)).convert("P"), (0, 0, 255))}
@@ -3414,6 +3448,24 @@ class BlankPageTests(AdapterTestCase):
             page.insert_image(page.rect, stream=data.getvalue())
         return paint
 
+    def test_link_only_page_survives_blank_removal(self):
+        def link(page):
+            page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(40, 40, 160, 80),
+                              "uri": "https://example.org/"})
+
+        for tolerance in (0, 0.002):
+            self.assertEqual(self.cleaned(self.text(), link, None, tolerance=tolerance), [3])
+
+    def test_named_print_action_keeps_its_page_even_without_a_resolved_link(self):
+        def print_link(page):
+            doc = page.parent
+            link = doc.get_new_xref()
+            doc.update_object(link, "<< /Type /Annot /Subtype /Link /Rect [10 10 50 30] /A << /S /Named /N /Print >> >>")
+            doc.xref_set_key(page.xref, "Annots", f"[{link} 0 R]")
+
+        for tolerance in (0, 0.002):
+            self.assertEqual(self.cleaned(self.text(), print_link, None, tolerance=tolerance), [3])
+
     def test_empty_pages_go_and_written_ones_stay(self):
         self.assertEqual(self.cleaned(self.text(), None, self.text("7", 9), None), [2, 4])
         self.assertEqual([title for _, title, page in self.toc if page > 0], ["Page 1", "Page 3"])
@@ -3458,8 +3510,8 @@ class BlankPageTests(AdapterTestCase):
         self.assertIn("every page is empty", self.cleaned(None, None))
 
 class CrossStitchTests(AdapterTestCase):
-    def stitch(self, image, **settings):
-        path = os.path.join(self.tmp, "picture.png")
+    def stitch(self, image, name="picture.png", **settings):
+        path = os.path.join(self.tmp, name)
         image.save(path)
         reply = self.call({"method": "invoke", "params": {"capability": "image.convert.cross-stitch@1", "settings": settings,
                            "inputs": {"image": {"path": path}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
@@ -3533,9 +3585,20 @@ class CrossStitchTests(AdapterTestCase):
         deep.putdata([x * 257 for _ in range(64) for x in range(256)])
         plain = Image.new("L", (256, 64))
         plain.putdata([x for _ in range(64) for x in range(256)])
-        one, two = (self.stitch(image, width_stitches=40, colors=6)["preview"]["path"] for image in (deep, plain))
-        with Image.open(one) as first, Image.open(two) as second:
-            self.assertEqual(first.tobytes(), second.tobytes())
+        def pattern(image, name):
+            with Image.open(self.stitch(image, name, width_stitches=40, colors=6)["preview"]["path"]) as made:
+                return made.tobytes()
+
+        wanted = pattern(plain, "plain.png")
+        for name, image in (("deep.png", deep), ("whole.tif", deep.convert("I")),
+                            ("decimal.tif", plain.convert("F").point(lambda value: value / 255))):
+            with self.subTest(name):
+                self.assertEqual(pattern(image, name), wanted)
+
+    def test_grays_without_a_known_brightness_are_refused(self):
+        for mode, value in (("I", 70000), ("I", -1), ("F", 200.0), ("F", float("nan"))):
+            with self.subTest(mode=mode, value=value):
+                self.assertIn("for black", self.stitch(Image.new(mode, (40, 40), value), "odd.tif"))
 
     def test_an_animation_is_refused_and_a_phone_photo_is_not(self):
         frames = [Image.new("RGB", (40, 40), color) for color in ("red", "blue")]

@@ -1,6 +1,6 @@
 capability: document.pdf.split-spreads
-version: 1.1.0
-summary: Separate facing pages of a scanned book, or of a printout with two pages on each sheet, into individual pages in reading order. The fold can be found on each scan, and bookmarks, links and form fields go to the page they are on.
+version: 1.0.0
+summary: Separate facing pages of a scanned book into individual pages in reading order.
 inputs:
   document: { type: Document, primary: true }
 outputs:
@@ -9,6 +9,4 @@ settings:
   split_percent: { type: number, minimum: 1, maximum: 99, default: 50, description: Position of the fold as a percentage from the visible left edge. }
   right_to_left: { type: boolean, default: false, description: Read the right page first on each spread. }
   keep_cover: { type: boolean, default: false, description: Leave the first page whole. }
-  find_fold: { type: boolean, default: false, description: "Look on each scanned page for the fold or the empty band between its two pages and cut there, since a fold is rarely exactly in the middle. Where none shows, split_percent is used." }
-  pages: { type: string, default: '', description: "Pages to cut (e.g. 2-, 3-10, even), or wide for the pages that are wider than they are tall, so single pages among the spreads stay whole. Blank cuts every page." }
 deterministic: true
