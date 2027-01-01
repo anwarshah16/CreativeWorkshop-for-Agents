@@ -686,7 +686,7 @@ def _insert_pages(result, source, start=0, stop=None):
 
 
 def _clear_split_claims(doc):
-    """Redrawn pages do not inherit the source's tags or output intents."""
+    """Pages cut in two no longer meet what the source claimed for its tags or output intents."""
     from xml.dom import minidom
     from xml.parsers.expat import ExpatError
 
@@ -725,42 +725,6 @@ def _clear_split_claims(doc):
                         changed = True
         if changed:
             doc.set_xml_metadata(tree.toxml())
-
-
-def _copy_files_and_xmp(source, target):
-    """Copy the attached files and the XML metadata as they are stored, with their dates and both of their names."""
-    from pymupdf import mupdf
-    name = mupdf.pdf_new_name
-    pdfs = [mupdf.pdf_specifics(doc.this) for doc in (source, target)]
-    roots = [mupdf.pdf_dict_get(mupdf.pdf_trailer(pdf), name("Root")) for pdf in pdfs]
-    copies = mupdf.pdf_new_graft_map(pdfs[1])                       # a file listed twice is copied once
-    for key in ("Metadata", "AF"):
-        value = mupdf.pdf_dict_get(roots[0], name(key))
-        if value.m_internal:
-            mupdf.pdf_dict_put(roots[1], name(key), mupdf.pdf_graft_mapped_object(copies, value))
-    tree = mupdf.pdf_dict_get(mupdf.pdf_dict_get(roots[0], name("Names")), name("EmbeddedFiles"))
-    if not tree.m_internal:
-        return
-    listed, pending, seen = mupdf.pdf_new_array(pdfs[1], 2), [tree], set()
-    while pending:                                                  # in the order of the tree, which is sorted
-        node = pending.pop(0)
-        number = mupdf.pdf_to_num(node)
-        if number:
-            if number in seen:
-                continue
-            seen.add(number)
-        pairs = mupdf.pdf_dict_get(node, name("Names"))
-        for i in range(mupdf.pdf_array_len(pairs)):
-            mupdf.pdf_array_push(listed, mupdf.pdf_graft_mapped_object(copies, mupdf.pdf_array_get(pairs, i)))
-        kids = mupdf.pdf_dict_get(node, name("Kids"))
-        pending[:0] = [mupdf.pdf_array_get(kids, i) for i in range(mupdf.pdf_array_len(kids))]
-    files = mupdf.pdf_new_dict(pdfs[1], 1)
-    mupdf.pdf_dict_put(files, name("Names"), listed)
-    names = mupdf.pdf_dict_get(roots[1], name("Names"))
-    if not names.m_internal:
-        names = mupdf.pdf_new_dict(pdfs[1], 1)
-        mupdf.pdf_dict_put(roots[1], name("Names"), names)
-    mupdf.pdf_dict_put(names, name("EmbeddedFiles"), files)
 
 
 def pdf_interleave(inp, s, out_dir, backs):
