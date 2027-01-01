@@ -40,6 +40,22 @@ def _beside(page, cut):
     letters that stand on the cut reach to each side of it."""
     # A link is told as it is shown, a note and a field as the library turns them back, a letter as it lies in the file.
     boxes = {link["xref"]: fitz.Rect(link["from"]) for link in page.get_links()}
+    if 0 in boxes:
+        # An unreadable link can leave every readable link without its object number.
+        doc, start = page.parent, page.cropbox_position
+        unit = (page.rect.get_area() / page.cropbox.get_area()) ** 0.5
+        frame = fitz.Matrix(unit, 0, 0, -unit, -start.x * unit, (page.mediabox.y1 - start.y) * unit)
+        for xref in _refs(doc, page.xref, "Annots") or ():
+            if doc.xref_get_key(xref, "Subtype")[1] != "/Link":
+                continue
+            kind, rect = doc.xref_get_key(xref, "Rect")
+            if kind == "xref":
+                rect = doc.xref_object(int(rect.split()[0]), compressed=True)
+            try:
+                box = fitz.Rect(*map(float, rect.strip("[]").split())).normalize()
+            except (TypeError, ValueError):
+                continue
+            boxes[xref] = (box * frame * _turn(page)).normalize()
     for note in page.annots():
         boxes[note.xref] = (note.rect * page.rotation_matrix).normalize()
         if note.popup_xref:
@@ -125,10 +141,12 @@ def _aim(doc, halves):
     places. Wherever a place in the file is written down, it is a page and a corner on it. A place in the top left
     inch of the sheet, where a bookmark made for a page points, or no place across the sheet at all, means the sheet:
     it leads to its first page in reading order."""
-    place = re.compile(r"\[\s*(\d+) 0 R\s*/(%s)\b([^\[\]<>()/]*)\]" % "|".join(PLACES))
+    # xref_object escapes parentheses inside PDF strings. Leave text such as a title showing a destination alone.
+    literal = r"\((?:\\.|[^()\\])*\)"
+    place = re.compile(literal + r"|\[\s*(\d+) 0 R\s*/(%s)\b([^\[\]<>()/]*)\]" % "|".join(PLACES))
 
     def moved(found):
-        if int(found[1]) not in halves:
+        if found[1] is None or int(found[1]) not in halves:
             return found[0]
         second, own, (left, bottom, right, top), turned = halves[int(found[1])]
         numbers = found[3].split()

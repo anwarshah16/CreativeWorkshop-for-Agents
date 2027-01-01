@@ -1999,6 +1999,32 @@ class SplitSpreadsTests(AdapterTestCase):
         self.assertEqual(after.metadata["title"], "Two to a sheet")
         self.assertLess(props["bytes"], 2 * os.path.getsize(before.name))
 
+    def test_an_example_in_a_title_is_not_a_bookmark(self):
+        doc = fitz.open()
+        page = doc.new_page(width=800, height=600)
+        title = f"Example (PDF): [{page.xref} 0 R /XYZ 600 490 0]"
+        doc.set_metadata({"title": title})
+        doc.set_toc([[1, title, 1, {"kind": fitz.LINK_GOTO, "to": fitz.Point(600, 110)}]])
+        _, before, after = self.split(doc)
+        self.assertEqual(after.metadata["title"], title)
+        self.assertEqual(before.get_toc(), [[1, title, 1]])
+        self.assertEqual(after.get_toc(), [[1, title, 2]])
+
+    def test_a_link_without_an_action_does_not_hide_its_neighbour(self):
+        doc = fitz.open()
+        page = doc.new_page(width=800, height=600)
+        for x in (100, 500):
+            page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(x, 110, x + 100, 130),
+                              "uri": "https://example.org/" + str(x)})
+        page = doc.reload_page(page)
+        doc.xref_set_key(page.get_links()[0]["xref"], "A", "null")
+        _, before, after = self.split(doc)
+        self.assertEqual(before[0].get_links()[0]["uri"], "https://example.org/500")
+        self.assertFalse(after[0].get_links())
+        link, = after[1].get_links()
+        self.assertEqual(link["uri"], "https://example.org/500")
+        self.assertEqual(link["from"].x0, 100)
+
     def test_links_notes_fields_and_bookmarks_go_to_their_half(self):
         def book():
             doc = fitz.open()
