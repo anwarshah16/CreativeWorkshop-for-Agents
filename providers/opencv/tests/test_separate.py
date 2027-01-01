@@ -586,6 +586,23 @@ class SeparatePhotos(unittest.TestCase):
                 separate.separate(self.path, {}, self.dir)
         self.assertIn("lower resolution", str(caught.exception))
 
+    def test_a_scan_with_more_photos_than_one_archive_holds_is_refused(self):
+        """Cutting the first sixty and leaving the rest would give an archive with photos missing and no word of it."""
+        photos = [dict(kind="day", size=(56, 70), centre=(70 + 84 * (number % 10), 80 + 104 * (number // 10)))
+                  for number in range(separate.MOST + 2)]
+        sheet, truth = scan(photos[:separate.MOST], dust=0)
+        self.assertEqual(len(self.found(sheet, smallest=4)), separate.MOST)          # as many as it holds: all of them
+        many = self.run_it(self.save("many.png", scan(photos, dust=0)[0]), smallest=4)
+        self.assertEqual(many["code"], "input.unsuitable")
+        self.assertIn(f"{separate.MOST + 2} photos", many["message"])
+        self.assertIn("fewer photos", many["fix"])
+        with unittest.mock.patch.object(separate, "MOST", 3):                       # the same on the example scan
+            with self.assertRaises(separate.Unsuitable) as caught:
+                separate.separate(FIXTURE, {}, self.dir)
+        self.assertIn("4 photos", str(caught.exception))
+        with unittest.mock.patch.object(separate, "MOST", 4):
+            self.assertEqual(separate.separate(FIXTURE, {}, tempfile.mkdtemp(dir=self.dir))["props"]["count"], 4)
+
     def test_the_example_scan(self):
         result = self.run_it(FIXTURE)
         self.assertEqual(result["props"]["count"], 4)

@@ -60,6 +60,9 @@ when something is not as it should be:
   named in a note.
 - **No separate photos**: one photo that fills the scan, or an empty lid, comes
   back whole as `photo-01` with a note, so nothing is lost.
+- **More than 60 photos** on one scan: the run stops and says how many it
+  found, so that no archive comes back with photos missing. Scan fewer at a
+  time, or raise `smallest` when stamps and scraps are being counted.
 
 What it does not do: it does not turn a photo that lay on its side or upside
 down the right way up (use `image.geometry.rotate`), and it does not clean

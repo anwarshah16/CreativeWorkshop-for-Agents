@@ -52,7 +52,7 @@ SHADOW = (0.008, 5, 0.1)         # the shadow beside a photo is no wider than th
 SURE = 0.25                 # an edge goes by the pieces that are sure when this share of them are
 AGREE = (1.5, 0.55)         # pieces lie on one line within this many pixels, and this share of them must
 TURN = 0.05                 # degrees: a photo that lies straighter than this is cut without being turned
-MOST = 60                   # photos in one scan
+MOST = 60                   # photos in one scan: with more it is refused, so that none is left out without a word
 FILLS = 0.85                # one thing over this share of the scan, with no edge of its own, is the scan itself
 WHOLE = 0.92                 # one photo fills this share of its frame at least; two that touch fill less
 SIZES = (64, 150_000_000)    # pixels: the smallest side of a scan, and the most it may hold (a full sheet at 1200 dpi)
@@ -62,7 +62,12 @@ GROUNDS = ("auto", "light", "dark")
 
 
 class Unsuitable(ValueError):
-    """A picture that cannot be a scan of photos."""
+    """A picture that cannot be a scan of photos, or one that holds too many. fix: what to do about it, if that is
+    something else than scanning again."""
+
+    def __init__(self, message, fix=None):
+        super().__init__(message)
+        self.fix = fix
 
 
 def _ground(small, want):
@@ -569,7 +574,10 @@ def find(picture, want="auto", smallest=SMALLEST[1], steps=(0.0, 0.0)):
     small_size = (max(1, int(round(wide / scale))), max(1, int(round(high / scale))))
     small = cv2.resize(picture, small_size, interpolation=cv2.INTER_AREA).astype(np.float32) / top
     rough, lid, grain = _rough(small, want, smallest, steps, scale)
-    rough = rough[:MOST]
+    if len(rough) > MOST:
+        # Cutting the first of them and leaving the rest would give an archive with photos missing and no word of it.
+        raise Unsuitable(f"{len(rough)} photos were found on this scan, and one scan is cut into {MOST} at most",
+                         "scan fewer photos at a time, or raise smallest to leave out stamps and scraps")
     gray = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY)          # kept as it is stored: a large scan is large enough
     sx, sy = wide / small_size[0], high / small_size[1]
     scale = (sx + sy) / 2

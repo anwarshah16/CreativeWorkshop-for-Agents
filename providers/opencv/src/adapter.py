@@ -298,8 +298,8 @@ def separate_photos(path, settings, out_dir):
     except photos.Unreadable as exc:
         raise ProviderError("input.unreadable", str(exc), "check the path and the file") from exc
     except (separate.Unsuitable, portrait.Unsuitable) as exc:
-        raise ProviderError("input.unsuitable", str(exc),
-                            "scan the photos again as an 8-bit or 16-bit PNG, JPEG or TIFF, at 600 dpi or less") from exc
+        fix = getattr(exc, "fix", None) or "scan the photos again as an 8-bit or 16-bit PNG, JPEG or TIFF, at 600 dpi or less"
+        raise ProviderError("input.unsuitable", str(exc), fix) from exc
     except ValueError as exc:
         raise ProviderError("input.invalid", str(exc),
                             "check the settings with: bin/cw describe image.geometry.separate-photos") from exc
