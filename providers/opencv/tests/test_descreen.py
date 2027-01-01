@@ -426,6 +426,65 @@ class Descreen(unittest.TestCase):
         self.assertEqual(props["changed"], 1.0)
         self.assertGreater(int(result[words].min()), 200)       # asked for: the lettering goes with the dots
 
+    def coarse(self, spacing, size, weight, gap=None):
+        """Black dots as far apart as letters are wide, and a word across clear paper from them."""
+        sheet = np.full((640, 960), 255, np.uint8)
+        for y in range(spacing // 2, 640, spacing):
+            for x in range(spacing // 2, 433, spacing):
+                cv2.circle(sheet, (x, y), round(spacing * 10 / 32), 0, -1)
+        last = int(np.flatnonzero((sheet < 128).any(axis=0))[-1])
+        word = np.full_like(sheet, 255)
+        start = 520 if gap is None else last + 1 + round(gap * spacing)
+        cv2.putText(word, "STUDIO", (start, 320), cv2.FONT_HERSHEY_SIMPLEX, size, 0, weight)
+        if gap is not None:                                 # exactly this much clear paper before the first letter
+            word = np.roll(word, start - int(np.flatnonzero((word < 128).any(axis=0))[0]), axis=1)
+        return cv2.merge([np.minimum(sheet, word)] * 3), word < 128, (slice(40, 600), slice(40, 400))
+
+    def test_a_word_across_clear_paper_from_coarse_dots_is_left_as_it_is(self):
+        # What is known about a print reaches a few dot spacings past its rim. With dots this far apart that is
+        # as far as the next word, so the paper between the two has to keep them apart.
+        pages = [(32, 3, 4, None), (32, 3, 8, None), (32, 1, 2, None), (24, 3, 4, None), (16, 1.5, 2, None),
+                 (32, 3, 4, 1.5), (32, 0.6, 1, 1.5), (16, 1, 2, 1.5), (12, 0.6, 1, 1.5), (8, 3, 8, 1.5)]
+        for spacing, size, weight, gap in pages:
+            with self.subTest(spacing=spacing, size=size, weight=weight, gap=gap):
+                sheet, word, dots = self.coarse(spacing, size, weight, gap)
+                result, props = self.cleaned(self.save("coarse.png", sheet), spacing=spacing)
+                self.assertEqual((props["dots_found"], props["spacing"], props["angles"]), (True, spacing, [0.0]))
+                around = cv2.dilate(word.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+                self.assertEqual(int((result[around] != sheet[around]).sum()), 0)       # every letter, and its edge
+                self.assertLess(float(result[dots].std()), 0.1 * float(sheet[dots].std()))
+
+    def test_a_print_in_parts_with_paper_between_them_is_cleaned_in_every_part(self):
+        # Clear paper keeps a word apart from a print, and must not keep a print apart from its other half.
+        first, even = printed(self.picture, 6.0, inks="k")
+        paper = printed(np.ones((8, 8, 3), np.float32), 6.0, inks="k", noise=0)[0][0, 0]
+        sheet = np.full((first.shape[0], 2 * first.shape[1] + 90, 3), paper, np.uint8)
+        sheet[:, :first.shape[1]] = first
+        sheet[:, -first.shape[1]:] = first
+        result, props = self.cleaned(self.save("two.png", sheet))
+        self.assertTrue(props["dots_found"])
+        for part in (result[:, :first.shape[1]], result[:, -first.shape[1]:]):
+            self.assertGreater(likeness(part, even), likeness(first, even) + 8)
+        self.assertLess(abs(likeness(result[:, :first.shape[1]], even) - likeness(result[:, -first.shape[1]:], even)), 0.5)
+
+    def test_the_last_dots_of_a_tint_that_fades_into_the_paper_go_with_it(self):
+        # Where a tint fades out, its last dots stand alone on the paper as a word does. Nothing of it is kept back.
+        high, wide = self.picture.shape[:2]
+        y, x = np.mgrid[0:high, 0:wide].astype(np.float32)
+        far = np.hypot((x - wide / 2) / (wide / 2), (y - high / 2) / (high / 2))
+        fade = np.clip((1.15 - far) / 0.6, 0, 1) * (0.55 + 0.45 * np.sin(x / 9) * np.sin(y / 7))
+        for spacing, inks in ((4.0, "cmyk"), (4.0, "k"), (7.0, "cmyk")):
+            with self.subTest(spacing=spacing, inks=inks):
+                scan, _ = printed((1 - (1 - self.picture) * fade[..., None]).astype(np.float32), spacing, inks=inks)
+                apart, kept = descreen._apart, []
+                descreen._apart = lambda *told: kept.append(apart(*told)) or kept[-1]
+                try:
+                    _, found, _ = descreen.clean(scan)
+                finally:
+                    descreen._apart = apart
+                self.assertIsNotNone(found)
+                self.assertEqual([int(one.sum()) for one in kept], [0])
+
     def test_dots_in_upright_rows_are_found(self):
         # Small hard dots mark their overtones more clearly than their own rate.
         for spacing, turn in ((6, 0.0), (7, 0.0), (10, 0.0), (8, 15.0), (8, 45.0)):

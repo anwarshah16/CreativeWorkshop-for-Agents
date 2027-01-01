@@ -47,6 +47,11 @@ FADED = 0.25                # less of the detail around a place than this lies a
 RIM = 2.0                   # dot spacings a print is taken to reach past its last rows, so its rim is cleaned in full
 PAPER = (4.0, 0.8)          # no paper within this many dot spacings: nothing there is this light, of the lightest
 FILL = 8.0                  # edges and lines this many dot spacings wide inside a print count as print
+APART = 0.55                # dot spacings around ink that belong with it: more clear paper than that keeps two things apart
+DARK = 0.9                  # ink is darker than this share of the paper
+OWN = 0.1                   # a thing apart from the prints is one itself with rows on this share of its ink
+SPECK = 2.0                 # dot spacings: a thing smaller than this both ways is too small to tell from a dot or two
+BESIDE = (3.0, 0.25)        # rows are a thing's own when, of the strongest within this many dot spacings, they have this share
 UNSURE = 0.05               # with the spacing given, less of the picture than this changed: say how to go on
 AREAS = ("dots", "all")
 
@@ -410,6 +415,9 @@ def _where(views, rows, spacing):
     small = (max(1, wide // step), max(1, high // step))
     cover = np.zeros(small[::-1], np.float32)
     close = np.zeros(small[::-1], np.float32)
+    own = np.zeros(small[::-1], np.float32)
+    reach = 2 * int(round(BESIDE[0] * spacing / step)) + 1
+    beside = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach))
     for plane in views:
         fine = cv2.GaussianBlur(plane, (0, 0), 0.25 * spacing) - cv2.GaussianBlur(plane, (0, 0), 0.45 * spacing)
         whole = cv2.GaussianBlur(cv2.resize(fine * fine, small, interpolation=cv2.INTER_AREA), (0, 0), near)
@@ -424,7 +432,10 @@ def _where(views, rows, spacing):
         # print fades out over the paper beside it, and its share of rows does not fade with it.
         spot = cv2.GaussianBlur(cv2.resize(fine * fine, small, interpolation=cv2.INTER_AREA), (0, 0), SPOT * spacing / step)
         here = np.where(spot >= FADED * whole, even / np.maximum(whole, 1e-12), 0)
-        close = np.maximum(close, np.clip((here - HERE[0]) / (HERE[1] - HERE[0]), 0, 1))
+        here = np.clip((here - HERE[0]) / (HERE[1] - HERE[0]), 0, 1)
+        close = np.maximum(close, here)
+        # The rows of a print fade out over whatever lies beside it, and there they are much weaker than in the print.
+        own = np.maximum(own, np.where(even >= BESIDE[1] * cv2.dilate(even, beside), here, 0))
     tone = cv2.GaussianBlur(cv2.resize(views[0], small, interpolation=cv2.INTER_AREA), (0, 0), 0.5 * spacing / step)
     paper = float(np.percentile(tone, 99))
     reach = 2 * int(round(FILL * spacing / step)) + 1
@@ -446,7 +457,37 @@ def _where(views, rows, spacing):
     cover = np.maximum(cover, np.clip((PAPER[1] * paper - lightest) / (0.1 * paper + 1e-6), 0, 1))
     cover = cv2.morphologyEx(cover, cv2.MORPH_CLOSE, ring)
     cover = cv2.GaussianBlur(cover, (0, 0), max(0.5, spacing / step))
+    # All of this reaches a few dot spacings past a print. Nothing of it may cross clear paper to a thing without rows.
+    cover[_apart(views[-1], own, spacing, small)] = 0
     return np.clip(cv2.resize(cover, (wide, high), interpolation=cv2.INTER_LINEAR), 0, 1)
+
+
+def _apart(plane, rows, spacing, small):
+    """True where something lies that is no print and has clear paper all around it: a word, a heading, a rule.
+
+    The dots of a print are never further apart than their spacing, so ink with more clear paper
+    around it than that is a thing of its own. Such a thing is left exactly as it is unless it
+    holds rows of dots itself, however close to a print it lies: what is known about a print
+    reaches a few dot spacings past its rim, and must not be taken for something about its neighbour.
+
+    plane: the picture as its darkest colour plane. rows: 0 to 1, where rows of its own were found.
+    """
+    cell = max(1, int(spacing / 8))
+    size = (max(1, plane.shape[1] // cell), max(1, plane.shape[0] // cell))
+    light = cv2.resize(plane, size, interpolation=cv2.INTER_AREA)
+    paper = float(np.percentile(cv2.GaussianBlur(light, (0, 0), 0.5 * spacing / cell), 99))
+    ink = cv2.resize((plane < DARK * paper).astype(np.float32), size, interpolation=cv2.INTER_AREA) > 0
+    reach = 2 * max(1, int(round(APART * spacing / cell))) + 1
+    around = cv2.dilate(ink.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
+    count, things, boxes, _ = cv2.connectedComponentsWithStats(around)
+    shown = cv2.resize(rows, size, interpolation=cv2.INTER_LINEAR) > 0.5
+    inked = np.bincount(things[ink], minlength=count)
+    with_rows = np.bincount(things[ink & shown], minlength=count)
+    # The last dots of a tint that fades into the paper stand alone too. They go with their print, as far as it reaches.
+    longest = np.maximum(boxes[:, cv2.CC_STAT_WIDTH], boxes[:, cv2.CC_STAT_HEIGHT]) - (reach - 1)
+    plain = (with_rows < OWN * inked) & (longest * cell >= SPECK * spacing)
+    plain[0] = False
+    return cv2.resize(plain[things].astype(np.float32), small, interpolation=cv2.INTER_AREA) > 0
 
 
 def _light(plane, top):

@@ -26,8 +26,13 @@ by, and `changed`, the share of the picture that was printed with dots.
 
 - **Plain text stays as it was scanned.** A column of text or a heading on plain paper has no dots, so not one of
   its pixels changes. A print is taken to be the patch of ink its dots lie in, and paper lies between that and
-  the text. Text closer to a colour picture than about eight dots, or to a one-ink picture than about three, can
-  be smoothed along with it.
+  the text.
+- **Clear paper keeps a word apart from a print.** The dots of a print are never further apart than their
+  spacing. So a word, a heading or a rule with more clear paper around it than about a dot spacing and a half is
+  a thing of its own, and it is left exactly as it is unless it holds rows of dots itself. This also holds for
+  large dots, which are as far apart as letters are wide. Text with less paper than that between it and a print,
+  or with no clear paper around it because the page is stained or unevenly lit, can be smoothed along with the print when
+  it lies closer than about eight dots to a colour picture, or about three to a one-ink picture.
 - **A spacing that fits no dots changes nothing.** With `spacing` given and no dots that far apart, the printed
   parts cannot be told from the text, so the picture is kept and a note says which spacing is found without
   being told. `area all` smooths the whole picture for the spacing you give, text included.
