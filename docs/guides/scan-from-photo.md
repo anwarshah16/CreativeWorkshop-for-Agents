@@ -26,6 +26,10 @@ the way a scanning app does. Nothing leaves your computer.
   from how the page lies in the photo, and a page close to A4, Letter or Legal
   gets exactly that shape. Name the paper when you know it and the photo was
   taken from far to one side. A receipt or a card keeps its own shape.
+  The shape shows in how both pairs of sides run together. Leaning the phone
+  back with the page square to it leaves two sides level, and then nothing in
+  the photo says how long the page is: the scan comes out too short and a
+  note says so. Name the paper for such a photo, or turn the phone a little.
 - **`corners`** gives the corners yourself when the page is not found: four
   points from the top left clockwise, such as
   `--corners "0.08,0.1;0.93,0.12;0.9,0.95;0.05,0.9"` as parts of the photo, or

@@ -173,6 +173,33 @@ class ScanFromPhoto(unittest.TestCase):
         self.assertEqual(props["paper"], "a4")
         self.assertAlmostEqual(scan.shape[1] / scan.shape[0], A4, delta=0.005)
 
+    def test_a_steep_slant_that_hides_the_shape_says_so(self):
+        # Leaning back with the page square to the camera, its long sides run together and its short sides stay
+        # level. Nothing in such a photo says how long the page is: a short page seen less steeply looks the same.
+        for turn in (0, 1, 180):
+            with self.subTest(turn=turn):
+                path = self.save(f"steep-{turn}.png", laid(self.page, tilt=math.radians(45), turn=turn)[0])
+                scan, props = self.picture(path)
+                self.assertEqual(len(props["warnings"]), 1)
+                self.assertIn("steep slant", props["warnings"][0])
+                self.assertIn("Name the paper (a4, letter, legal, square)", props["warnings"][0])
+                scan, props = self.picture(path, paper="a4")
+                self.assertNotIn("warnings", props)
+                self.assertAlmostEqual(scan.shape[0] / scan.shape[1], A4, delta=0.005)
+        # Seen from above nothing is hidden, and with the page turned a little both pairs of sides tell.
+        for tilt, turn in ((0, 0), (8, 0), (45, 4), (45, 20), (-30, -35)):
+            with self.subTest(tilt=tilt, turn=turn):
+                scan, props = self.picture(self.save(f"told-{tilt}-{turn}.png", laid(self.page, tilt=math.radians(tilt), turn=turn, fill=0.35)[0]))
+                self.assertNotIn("warnings", props)
+                self.assertEqual(props["paper"], "a4")
+        # Shapes are told apart, and the sides that run level are found whichever way the page lies.
+        corners = np.array([[300, 200], [900, 200], [1000, 800], [200, 800]], np.float64)
+        self.assertTrue(page_scan.level(corners) and page_scan.level(np.roll(corners, 1, 0)))
+        self.assertAlmostEqual(page_scan.slant(corners), 1 / 3, delta=0.001)
+        self.assertEqual(page_scan.shape_of(corners, 1200, 1000)[1], False)
+        corners[1] += (30, 40)
+        self.assertFalse(page_scan.level(corners))
+
     def test_the_paper_can_be_named(self):
         scan, props = self.picture(self.photo, paper="letter")
         self.assertEqual(props["paper"], "letter")

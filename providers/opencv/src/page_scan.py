@@ -29,6 +29,8 @@ LARGEST = 8192      # dots along the longer side of the scan
 LOOKS = ("clean", "original", "gray", "black-and-white")
 GRID = 48           # the light on the page is measured in squares this many to the longer side
 PLAIN = 0.9         # blank paper in the open is at least this bright, compared with the lightest paper around it
+LEVEL = 0.6         # opposite sides less than this many degrees apart run level: where they would meet cannot be told
+STEEP = 0.2         # opposite sides of the page differ by this share in the photo: it was seen at a steep slant
 SHADE = 0.45        # and paper in a shadow at least this bright
 HARD = 0.5          # the edge of a shadow does less than this share of its darkening from one dot to the next
 TINT = 0.3          # light this far from neutral is taken out; stronger colour is the colour of the paper
@@ -404,9 +406,30 @@ def _find(picture):
     return (corners / scale).astype(np.float64), rims
 
 
+def slant(corners):
+    """By what share the longer of two opposite sides of the page is longer than the shorter in the photo: 0 from
+    straight above, more the flatter the page is seen."""
+    top, right, bottom, left = (float(np.linalg.norm(corners[(i + 1) % 4] - corners[i])) for i in range(4))
+    return max(max(top, bottom) / max(min(top, bottom), 1e-9), max(left, right) / max(min(left, right), 1e-9)) - 1
+
+
+def level(corners):
+    """Whether two opposite sides of the page run level with each other in the photo, so that they do not show
+    where they would meet."""
+    sides = [corners[(i + 1) % 4] - corners[i] for i in range(4)]
+    apart = []
+    for one, other in ((sides[0], sides[2]), (sides[1], sides[3])):
+        cross = abs(float(one[0] * other[1] - one[1] * other[0]))
+        apart.append(math.degrees(math.asin(min(1.0, cross / max(float(np.linalg.norm(one) * np.linalg.norm(other)), 1e-9)))))
+    return min(apart) < LEVEL
+
+
 def shape_of(corners, wide, high):
-    """How much taller than wide the page is, from how its corners lie in the photo. A page seen at a slant is
-    shortened one way more than the other, and the way its sides run together says by how much."""
+    """(how much taller than wide the page is, whether the photo told). A page seen at a slant is shortened one way
+    more than the other, and the way its sides run together says by how much. That takes both pairs of sides. When
+    one pair stays parallel or the corners are not placed well enough, the answer is the shape of the outline as it
+    lies in the photo, which is too short along the slant. When one pair is all but parallel the answer is worked
+    out, but a pixel more or less at a corner moves it, so it is not counted as told."""
     centre = np.array([wide / 2, high / 2])
     top_left, top_right, bottom_right, bottom_left = (np.append(corner - centre, 1.0) for corner in corners)
     flat = (np.linalg.norm(corners[3] - corners[0]) + np.linalg.norm(corners[2] - corners[1])) / max(
@@ -414,18 +437,19 @@ def shape_of(corners, wide, high):
     m1, m2, m3, m4 = bottom_left, bottom_right, top_left, top_right
     below = np.dot(np.cross(m2, m4), m3), np.dot(np.cross(m3, m4), m2)
     if min(abs(below[0]), abs(below[1])) < 1e-9:
-        return flat
+        return flat, False
     n2 = np.dot(np.cross(m1, m4), m3) / below[0] * m2 - m1
     n3 = np.dot(np.cross(m1, m4), m2) / below[1] * m3 - m1
     if abs(n2[2]) < 1e-7 or abs(n3[2]) < 1e-7:
-        return flat                     # seen from straight above: the sides do not run together
+        return flat, False              # one pair of sides does not run together, or neither does
     focal = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2])
     if not (0.4 * max(wide, high)) ** 2 <= focal <= (6 * max(wide, high)) ** 2:
-        return flat                     # no lens sees like that: the corners are not placed well enough to tell
+        return flat, False              # no lens sees like that: the corners are not placed well enough to tell
     across = (n2[0] ** 2 + n2[1] ** 2) / focal + n2[2] ** 2
     down = (n3[0] ** 2 + n3[1] ** 2) / focal + n3[2] ** 2
-    found = math.sqrt(down / across) if across > 0 and down > 0 else flat
-    return found if 0.6 * flat <= found <= 1.7 * flat else flat
+    if not (across > 0 and down > 0 and 0.6 * flat <= math.sqrt(down / across) <= 1.7 * flat):
+        return flat, False
+    return math.sqrt(down / across), not level(corners)
 
 
 def _light(page):
@@ -551,6 +575,7 @@ def scan(path, settings, out_dir):
 def _scan(picture, eight, icc, written, look, paper, warnings, out_dir):
     high, wide = picture.shape[:2]
     top = float(np.iinfo(picture.dtype).max)
+    guessed = False
     if written:
         corners, found = given(written, wide, high), True
     else:
@@ -559,6 +584,7 @@ def _scan(picture, eight, icc, written, look, paper, warnings, out_dir):
         if found:
             corners = seen[0]
             if any(seen[1]):
+                guessed = True
                 warnings.append("The page runs out of the photo, so only the part that shows was straightened and "
                                 "its shape is a guess. Photograph it with all four corners showing.")
         else:
@@ -571,10 +597,15 @@ def _scan(picture, eight, icc, written, look, paper, warnings, out_dir):
     if not found:
         page, out_wide, out_high = picture, wide, high
     else:
-        tall = shape_of(corners, wide, high)
+        tall, told = shape_of(corners, wide, high)
         if paper != "auto":
             named, tall = paper, (SHAPES[paper] if tall >= 1 else 1 / SHAPES[paper])
         else:
+            if not told and not guessed and slant(corners) > STEEP:
+                warnings.append("The page was photographed at a steep slant with two of its sides level in the photo, "
+                                "which hides how long it is, so the scan may be squeezed along the slant. Name the "
+                                f"paper ({', '.join(SHAPES)}) to give it its true shape, or photograph it from above "
+                                "its middle.")
             for name, shape in SHAPES.items():
                 for way in (shape, 1 / shape):
                     if abs(tall / way - 1) <= NEAR and name != "square":
