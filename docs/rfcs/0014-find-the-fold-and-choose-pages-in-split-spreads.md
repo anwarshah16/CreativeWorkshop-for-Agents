@@ -1,4 +1,4 @@
-# RFC 0013: Find the fold and choose the pages in document.pdf.split-spreads
+# RFC 0014: Find the fold and choose the pages in document.pdf.split-spreads
 
 - **Status:** proposed
 - **Affects:** `document.pdf.split-spreads@1`, [pull request #911](https://github.com/imagine-art/CreativeWorkshop-for-Agents/pull/911)
@@ -17,7 +17,7 @@ Add two optional settings to the `@1` contract. Both default to today's behaviou
 
 ```yaml
 find_fold: { type: boolean, default: false, description: "Cut each scanned page where its two pages meet instead of at split_percent. A page on which that does not show is cut at split_percent, and the result names it." }
-pages: { type: string, default: '', description: "pages to cut (e.g. 1, 2-3, odd), or wide for every page that is wider than it is tall; blank cuts every page, and pages left out stay whole" }
+pages: { type: string, default: '', description: "pages to cut (e.g. 1, 2-3, odd), or wide for every page that is shown wider than it is tall; blank cuts every page, and pages left out stay whole" }
 ```
 
 **`find_fold`.** For a page that is a scan (pictures cover nearly all of it), the place to cut is looked for near the middle of the page, as the page is shown:
@@ -27,7 +27,7 @@ pages: { type: string, default: '', description: "pages to cut (e.g. 1, 2-3, odd
 
 Where neither shows, for example when one of the two pages is empty, the page is cut at `split_percent` and a warning names the page. A page that is not a scan is always cut at `split_percent`, because it has no fold.
 
-**`pages`.** The same words as in `document.pdf.rotate`, `document.pdf.crop` and the other PDF utilities: numbers, ranges, `odd`, `even`. One more word, `wide`, chooses every page that is wider than it is tall, which is what tells a double page from a single one in most scanned books. Pages that are not chosen stay whole and keep their place. `keep_cover` still leaves the first page whole when it is chosen. A selection that names a page the file does not have is refused, as in the other utilities.
+**`pages`.** The same words as in `document.pdf.rotate`, `document.pdf.crop` and the other PDF utilities: numbers, ranges, `odd`, `even`. One more word, `wide`, chooses every page that is wider than it is tall as it is shown, that is, after its crop and its rotation, which is the page the utility cuts and the one `split_percent` is measured on. The size stored in the file does not decide: a page stored 400 by 600 points and turned by 90 degrees is shown 600 by 400, so it is wide and it is cut. Its stored size alone would leave that double page whole. This is what tells a double page from a single one in most scanned books. Pages that are not chosen stay whole and keep their place. `keep_cover` still leaves the first page whole when it is chosen. A selection that names a page the file does not have is refused, as in the other utilities.
 
 **What the result says.** Two more numbers next to `pages` and `bytes`: `spreads`, the number of pages that were cut, and `folds_found`, the number of them that were cut at a fold that was found.
 
@@ -53,6 +53,8 @@ Where neither shows, for example when one of the two pages is empty, the page is
 - With `find_fold`, a scanned double page whose fold lies away from the middle is cut at the fold, whether the fold shows as a line or only as an empty band, and also when the scanner stored the page on its side.
 - With `find_fold`, a page with no visible fold is cut at `split_percent` and is named in a warning. A page that is not a scan is cut at `split_percent` without a warning.
 - `pages: wide` cuts the wide pages and leaves the others whole and in place. Links and bookmarks to pages after them lead to the same pages as before.
+- Wide is judged on the page as it is shown. A file of three pages: a cover, a page stored 400 by 600 points and turned by 90 degrees, and an upright page with a bookmark. With `pages: wide`, `keep_cover`, `split_percent: 40` and `right_to_left`, the result has four pages: the cover, two pages 360 and 240 points wide in that order, and the upright page. The upright page and its bookmark are both at page 4.
+- A page that is wide as stored and turned upright is not cut by `pages: wide`.
 - `pages` takes the same words as `document.pdf.rotate` and refuses the same mistakes with the same kind of message.
 - When the selection leaves nothing to cut, the file comes back unchanged with a note.
 - `spreads` and `folds_found` match what was done.
