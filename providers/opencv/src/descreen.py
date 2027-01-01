@@ -25,7 +25,8 @@ SURE = 5000.0               # one square alone is believed when its rows stand t
 ALONE = 8.0                 # and this far above what lies before and behind it, unlike an edge
 PARTNER = 0.08              # the second row direction: same spacing and a right angle, within this
 COARSER = 0.3               # a pattern is the overtone of a coarser one that is this strong beside it
-COARSE = ((1, 1, 2), (1, -1, 2), (2, 1, 5), (2, -1, 5), (1, 2, 5), (1, -2, 5))     # where its rows lie
+COARSE = tuple((a, sign * b, a * a + b * b) for a, b in ((1, 1), (2, 1), (1, 2), (3, 1), (1, 3), (3, 2), (2, 3))
+               for sign in (1, -1))         # where its rows lie: it is their overtone a steps along and b across
 AGREE = 0.06                # squares count for one screen when their spacing differs by less
 ROW = (0.9, 1.15)           # rows of dots lie between these shares of the dot rate
 INKS = 8                    # row directions followed: four inks, two directions each
@@ -40,6 +41,10 @@ SEED = 0.25                 # blur, in dot spacings, of the scan without its row
 REGION = 2.0                # rows are followed over this many dot spacings
 WIDE = 6.0                  # and counted over this many
 SHARE = (0.08, 0.12)        # share of the fine detail that is rows of dots: none of the effect, all of it
+HERE = (0.08, 0.12)         # the same share within the few dot spacings around a place
+SPOT = 0.75                 # dot spacings over which the detail at a place itself is read
+FADED = 0.25                # less of the detail around a place than this lies at the place: it is beside a print, not in it
+RIM = 2.0                   # dot spacings a print is taken to reach past its last rows, so its rim is cleaned in full
 PAPER = (4.0, 0.8)          # no paper within this many dot spacings: nothing there is this light, of the lightest
 FILL = 8.0                  # edges and lines this many dot spacings wide inside a print count as print
 UNSURE = 0.05               # with the spacing given, less of the picture than this changed: say how to go on
@@ -176,12 +181,18 @@ def _rows(power, clear, blocks=False):
     coarser rate it fits into is the overtone of that, such as of ruled lines or of dots that are
     too far apart to be looked for.
     """
+    size = power.shape[0]
     tops = _tops(power, clear, 6, CLEAR)
-    tops.sort(key=lambda t: -float(power[t[0] % power.shape[0], t[1]]))
-    for by, bx in tops:
-        if blocks and _blocks(by, bx, power.shape[0]):
+    tops.sort(key=lambda t: -float(power[t[0] % size, t[1]]))
+    tried = set()
+    while tops:
+        by, bx = tops.pop(0)
+        if (by, bx) in tried or (-by, -bx) in tried:
             continue
-        strength = float(power[by % power.shape[0], bx])
+        tried.add((by, bx))
+        if blocks and _blocks(by, bx, size):
+            continue
+        strength = float(power[by % size, bx])
         length = math.hypot(by, bx)
         reach = PARTNER * length + 1.0
         partner = _strongest_near(power, clear, -bx, by, reach)
@@ -191,13 +202,20 @@ def _rows(power, clear, blocks=False):
         # the middle, as ruled lines do, and where the rows of a coarser screen of dots lie.
         coarser = [(by * part / length, bx * part / length) for part in range(4, int(0.9 * length))]
         coarser += [((ay * by - ax * bx) / part, (ay * bx + ax * by) / part) for ay, ax, part in COARSE]
-        overtone = False
+        below = None
         for cy, cx in coarser:
-            if math.hypot(cy, cx) >= 4 and not overtone:
-                below = _strongest_near(power, clear, round(cy), round(cx), 1.5)
-                overtone = below[0] >= CLEAR / 2 and below[1] >= COARSER * strength
-        if not overtone:
+            if math.hypot(cy, cx) >= 4:
+                near = _strongest_near(power, clear, round(cy), round(cx), 1.5)
+                if near[0] >= CLEAR / 2 and near[1] >= COARSER * strength and (below is None or near[1] > below[1]):
+                    below = near
+        if below is None:
             return by, bx
+        # Small hard dots mark their overtones more clearly than their own rate, which is then
+        # not among the clearest places. It is looked at in its turn, and has to pass as they do.
+        cy, cx = below[2]
+        cy = cy if cy < size // 2 else cy - size
+        if below[0] >= CLEAR and _alone(power, cy, cx) >= ALONE:
+            tops.insert(0, (cy, cx))
     return None
 
 
@@ -391,6 +409,7 @@ def _where(views, rows, spacing):
     near, far = REGION * spacing / step, WIDE * spacing / step
     small = (max(1, wide // step), max(1, high // step))
     cover = np.zeros(small[::-1], np.float32)
+    close = np.zeros(small[::-1], np.float32)
     for plane in views:
         fine = cv2.GaussianBlur(plane, (0, 0), 0.25 * spacing) - cv2.GaussianBlur(plane, (0, 0), 0.45 * spacing)
         whole = cv2.GaussianBlur(cv2.resize(fine * fine, small, interpolation=cv2.INTER_AREA), (0, 0), near)
@@ -401,14 +420,31 @@ def _where(views, rows, spacing):
                 even += 2 * part * part
         share = cv2.GaussianBlur(even, (0, 0), far) / np.maximum(cv2.GaussianBlur(whole, (0, 0), far), 1e-12)
         cover = np.maximum(cover, np.clip((share - SHARE[0]) / (SHARE[1] - SHARE[0]), 0, 1))
-    # Deep shadows of a print hold dots too faint to follow. Plain text always has paper close by.
+        # Close by, rows only count where there is detail at the place itself: the strength of a
+        # print fades out over the paper beside it, and its share of rows does not fade with it.
+        spot = cv2.GaussianBlur(cv2.resize(fine * fine, small, interpolation=cv2.INTER_AREA), (0, 0), SPOT * spacing / step)
+        here = np.where(spot >= FADED * whole, even / np.maximum(whole, 1e-12), 0)
+        close = np.maximum(close, np.clip((here - HERE[0]) / (HERE[1] - HERE[0]), 0, 1))
     tone = cv2.GaussianBlur(cv2.resize(views[0], small, interpolation=cv2.INTER_AREA), (0, 0), 0.5 * spacing / step)
+    paper = float(np.percentile(tone, 99))
+    reach = 2 * int(round(FILL * spacing / step)) + 1
+    ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach))
+    # A wide count reaches out of a print, into a heading or a column beside it. So rows must also be
+    # found close by: at the place itself, on both sides of it as around a line inside a print, or in
+    # the same patch of ink as in a shadow at the rim of a print. Paper lies between a print and text.
+    inside = cv2.morphologyEx(close, cv2.MORPH_CLOSE, ring)
+    count, patches = cv2.connectedComponents((tone < PAPER[1] * paper).astype(np.uint8))
+    printed = np.zeros(count, bool)
+    printed[patches[inside > 0.5]] = True
+    printed[0] = False
+    inside = np.maximum(inside, printed[patches].astype(np.float32))
+    reach = 2 * int(round(RIM * spacing / step)) + 1
+    cover = np.minimum(cover, cv2.dilate(inside, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach))))
+    # Deep shadows of a print hold dots too faint to follow. Plain text always has paper close by.
     reach = 2 * int(round(PAPER[0] * spacing / step)) + 1
     lightest = cv2.dilate(tone, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
-    paper = float(np.percentile(tone, 99))
     cover = np.maximum(cover, np.clip((PAPER[1] * paper - lightest) / (0.1 * paper + 1e-6), 0, 1))
-    reach = 2 * int(round(FILL * spacing / step)) + 1
-    cover = cv2.morphologyEx(cover, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
+    cover = cv2.morphologyEx(cover, cv2.MORPH_CLOSE, ring)
     cover = cv2.GaussianBlur(cover, (0, 0), max(0.5, spacing / step))
     return np.clip(cv2.resize(cover, (wide, high), interpolation=cv2.INTER_LINEAR), 0, 1)
 
@@ -436,6 +472,11 @@ def clean(picture, spacing=0.0, strength=1.0, area="dots", blocks=False):
     found = find(seen, spacing, blocks)
     if found is None:
         return picture, None, 0.0
+    if spacing and area == "dots" and not found["rows"]:
+        # Without rows to go by, print and plain text cannot be told apart, and smoothing both would
+        # wipe out the text. The picture is kept, with the spacing that is found without being told.
+        other = find(seen, 0.0, blocks)
+        return picture, {**found, "instead": other["spacing"] if other else 0.0}, 0.0
     spacing = found["spacing"]
     cover, part = None, (slice(None), slice(None))
     if area == "dots" and found["rows"]:
@@ -490,6 +531,13 @@ def descreen(path, settings, out_dir):
         warnings.append("No printing dots were found, so the picture was kept as it is. Dots closer than "
                         f"{CLOSEST:g} pixels cannot be told apart: scan at 600 dpi or more. For dots more than "
                         f"{WIDEST:g} pixels apart, or a screen of lines, give their spacing in pixels.")
+    elif not found["rows"] and area == "dots":
+        instead = found.get("instead")
+        warnings.append(f"No dots {spacing:g} pixels apart were found, so the printed parts could not be told from "
+                        "plain text and the picture was kept as it is."
+                        + (f" Dots {instead:.3g} pixels apart were found: leave spacing at 0 to take those out."
+                           if instead else "")
+                        + " To smooth the whole picture for this spacing, text included, use area: all.")
     elif not found["rows"]:
         warnings.append(f"No dots {spacing:g} pixels apart were found, so the whole picture was smoothed "
                         "for that spacing.")

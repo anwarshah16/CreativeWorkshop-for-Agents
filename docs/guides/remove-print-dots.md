@@ -24,8 +24,13 @@ by, and `changed`, the share of the picture that was printed with dots.
 
 ## What to expect
 
-- **Plain text stays as it was scanned.** A column of text on plain paper has no dots, so not one of its pixels
-  changes. Text closer to a picture than about eight dots can be smoothed along with it.
+- **Plain text stays as it was scanned.** A column of text or a heading on plain paper has no dots, so not one of
+  its pixels changes. A print is taken to be the patch of ink its dots lie in, and paper lies between that and
+  the text. Text closer to a colour picture than about eight dots, or to a one-ink picture than about three, can
+  be smoothed along with it.
+- **A spacing that fits no dots changes nothing.** With `spacing` given and no dots that far apart, the printed
+  parts cannot be told from the text, so the picture is kept and a note says which spacing is found without
+  being told. `area all` smooths the whole picture for the spacing you give, text included.
 - **Black lines and letters printed over dots stay black.** Dots are mixed with the dots beside them, not across
   an edge. A plain blur turns the lines of a comic thin and grey. Small print in a tinted box keeps its strokes
   even where they are thinner than the dots are apart: dots run in even rows and letters do not, and that is
@@ -48,7 +53,8 @@ by, and `changed`, the share of the picture that was printed with dots.
 - Make the picture smaller after this, not before. Resizing first is what makes the wavy bands.
 - Dots more than 12 pixels apart, as in a very large scan or an old poster, are not looked for, because bricks,
   tiles and windows repeat at that size too. Measure from the middle of one dot to the middle of the next and
-  give that as `spacing`. The same goes for a screen of lines.
+  give that as `spacing`. The same goes for a screen of lines. Rows more than about 40 pixels apart cannot be
+  followed: for those the picture is kept with a note, and `area all` smooths all of it.
 - Prints made without a regular screen, such as most inkjet prints, have grain and no rows. Use
   `image.filter.denoise` for those.
 

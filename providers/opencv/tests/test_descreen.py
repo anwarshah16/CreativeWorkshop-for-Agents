@@ -284,6 +284,16 @@ class Descreen(unittest.TestCase):
                 self.assertGreater(props["changed"], 0.15)
                 self.assertLess(props["changed"], 0.45)
 
+    def test_a_deep_shadow_at_the_rim_of_a_print_is_cleaned_with_it(self):
+        # Its dots are too faint to follow and paper lies right beside it, but it is one patch of ink with the print.
+        sheet, words, picture = self.page(spacing=7.0, inks="k")
+        seen = planes(sheet)
+        views = [np.maximum(np.maximum(seen[0], seen[1]), seen[2]), np.minimum(np.minimum(seen[0], seen[1]), seen[2])]
+        found = descreen.find(seen)
+        cover = descreen._where(views, found["rows"], found["spacing"])
+        self.assertGreater(float(cover[picture].min()), 0.95)
+        self.assertEqual(float(cover[words].max()), 0.0)
+
     def test_all_changes_the_text_as_well(self):
         sheet, words, picture = self.page()
         result, props = self.cleaned(self.save("page-all.png", sheet), area="all")
@@ -370,13 +380,64 @@ class Descreen(unittest.TestCase):
         self.assertNotIn("warnings", props)
         self.assertGreater(likeness(result, even), likeness(scan, even) + 8)
 
-    def test_a_spacing_that_is_not_there_smooths_the_whole_picture_and_says_so(self):
+    def test_a_spacing_that_is_not_there_keeps_the_picture_and_says_so(self):
         smooth = (self.picture[..., ::-1] * 255).astype(np.uint8)
-        result, props = self.cleaned(self.save("no-dots.png", smooth), spacing=5)
-        self.assertFalse(props["dots_found"])
-        self.assertEqual(props["changed"], 1.0)
+        path = self.save("no-dots.png", smooth)
+        result, props = self.cleaned(path, spacing=5)
+        self.assertEqual((props["dots_found"], props["changed"]), (False, 0))
+        self.assertTrue(np.array_equal(result, smooth))
         self.assertIn("No dots 5 pixels apart", props["warnings"][0])
+        self.assertIn("area: all", props["warnings"][0])
+        result, props = self.cleaned(path, spacing=5, area="all")
+        self.assertEqual((props["dots_found"], props["changed"]), (False, 1.0))
+        self.assertIn("whole picture was smoothed", props["warnings"][0])
         self.assertFalse(np.array_equal(result, smooth))
+
+    def poster(self, spacing=8, turn=0.0):
+        """A white page with hard black dots on its left and heavy black lettering on its right."""
+        sheet = np.full((640, 960), 255, np.uint8)
+        across, down = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        for i in range(-200, 200):
+            for j in range(-200, 200):
+                x, y = 240 + (i * across - j * down) * spacing, 320 + (i * down + j * across) * spacing
+                if 40 <= x <= 440 and 40 <= y <= 600:
+                    cv2.circle(sheet, (round(x * 16), round(y * 16)), round(spacing * 4), 0, -1, cv2.LINE_AA, 4)
+        cv2.putText(sheet, "STUDIO", (500, 340), cv2.FONT_HERSHEY_SIMPLEX, 3.2, 0, 8, cv2.LINE_AA)
+        return cv2.merge([sheet] * 3), (slice(230, 390), slice(480, 960)), (slice(60, 580), slice(60, 420))
+
+    def test_heavy_lettering_beside_dots_stays_black_whatever_spacing_is_given(self):
+        sheet, words, dots = self.poster()
+        path = self.save("poster.png", sheet)
+        for spacing in (0, 8):                              # found without being told, and given
+            with self.subTest(spacing=spacing):
+                result, props = self.cleaned(path, spacing=spacing)
+                self.assertEqual((props["dots_found"], props["spacing"], props["angles"]), (True, 8, [0.0]))
+                self.assertTrue(np.array_equal(result[words], sheet[words]))
+                self.assertLess(float(result[dots].std()), 0.1 * float(sheet[dots].std()))
+                self.assertTrue(0.3 < props["changed"] < 0.55)
+        for spacing in (5, 20, 64):                         # spacings the dots do not have
+            with self.subTest(spacing=spacing):
+                result, props = self.cleaned(path, spacing=spacing)
+                self.assertTrue(np.array_equal(result, sheet))
+                self.assertEqual((props["dots_found"], props["changed"]), (False, 0))
+                self.assertIn(f"No dots {spacing} pixels apart", props["warnings"][0])
+                self.assertIn("Dots 8 pixels apart were found: leave spacing at 0", props["warnings"][0])
+        result, props = self.cleaned(path, spacing=64, area="all")
+        self.assertEqual(props["changed"], 1.0)
+        self.assertGreater(int(result[words].min()), 200)       # asked for: the lettering goes with the dots
+
+    def test_dots_in_upright_rows_are_found(self):
+        # Small hard dots mark their overtones more clearly than their own rate.
+        for spacing, turn in ((6, 0.0), (7, 0.0), (10, 0.0), (8, 15.0), (8, 45.0)):
+            with self.subTest(spacing=spacing, turn=turn):
+                sheet, words, dots = self.poster(spacing, turn)
+                found = descreen.find(planes(sheet))
+                self.assertIsNotNone(found)
+                self.assertAlmostEqual(found["spacing"], spacing, delta=0.02 * spacing)
+                self.assertEqual((found["inks"], found["angles"]), (1, [turn]))
+                result, _, share = descreen.clean(sheet)
+                self.assertTrue(np.array_equal(result[words], sheet[words]))
+                self.assertLess(float(result[dots].std()), 0.1 * float(sheet[dots].std()))
 
     def test_strength_mixes_further(self):
         # A soft wave three dots wide: half the strength keeps it, twice the strength takes it away with the dots.
